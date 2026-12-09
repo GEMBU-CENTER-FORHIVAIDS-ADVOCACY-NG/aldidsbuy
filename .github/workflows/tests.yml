@@ -1,0 +1,47 @@
+name: tests
+
+on:
+    push:
+    pull_request:
+
+jobs:
+    tests:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.5'
+                  extensions: mbstring, bcmath, pdo_sqlite
+                  coverage: none
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+                  cache: npm
+
+            - name: Install PHP dependencies
+              run: composer install --no-interaction --prefer-dist
+
+            - name: Application setup
+              run: |
+                  cp .env.example .env
+                  php artisan key:generate
+
+            - name: Install JS dependencies
+              run: npm ci --legacy-peer-deps
+
+            - name: PHP style (Pint)
+              run: vendor/bin/pint --test app routes config database tests bootstrap/app.php
+
+            - name: JS lint + build (generates Wayfinder routes)
+              run: |
+                  npm run lint
+                  npm run build
+
+            - name: TypeScript check
+              run: npm run types:check
+
+            - name: Tests (SQLite in-memory)
+              run: php artisan test
