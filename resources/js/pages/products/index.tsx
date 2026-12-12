@@ -43,6 +43,12 @@ export default function Index({
                             <a href="/products/export" className={btnSecondary}>
                                 Export CSV
                             </a>
+                            <a
+                                href="/products/export?format=xlsx"
+                                className={btnSecondary}
+                            >
+                                Export Excel
+                            </a>
                             <Link
                                 href="/products/import"
                                 className={btnSecondary}

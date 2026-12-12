@@ -5,7 +5,7 @@
 
 ---
 
-> **Status (2026-12-09):** Phases 0–7 and 8.1/8.4 implemented, plus 8.2 (log provider behind `MessageChannel`) and the browser-print parts of 8.3. Items left unchecked are the honestly-deferred ones: real ESC/POS/cash-drawer hardware, provider webhooks/template pre-approval, PDF export, DB backup scheduling, error monitoring. Decisions settled: integer kobo money, VAT-inclusive 7.5%, negative stock blocked by default, customers per-shop, base currency per shop. See README.md.
+> **Status (2026-12-12):** Phases 0–7 and 8.1/8.4 implemented, plus 8.2 messaging (Termii SMS live-tested — sender-ID approval pending in Termii; WhatsApp Meta Cloud channel implemented — credentials pending; webhooks + retry + balance done) and 8.3 (browser labels 40/A4 with true EAN-13/Code128 via JsBarcode + ESC/POS receipt/drawer via WebUSB/Web Serial with browser-print fallback). Report CSV + Excel + PDF exports, queued imports/notifications, backups, Sentry (inactive without DSN) and accessibility pass done. Still unchecked: physical printer/scanner verification, Meta template approval, and the Later epics. Decisions settled: integer kobo money, VAT-inclusive 7.5%, negative stock blocked by default, customers per-shop, base currency per shop. See README.md.
 >
 
 ## Key Decisions (settle these first)
@@ -76,7 +76,7 @@
 - [x] `units` (piece, kg, litre, carton) and unit conversions (e.g. 1 carton = 24 pieces)
 - [x] `products`: shop_id, name, sku, barcode, category_id, brand_id, unit_id, cost_price, selling_price, tax_rate, reorder_level, is_active, image, track_stock flag
 - [x] `product_barcodes` (multiple barcodes per product)
-- [ ] Optional: `product_variants` (size/flavour) and `price_tiers` (wholesale/retail)
+- [x] Optional: `product_variants` (size/flavour) and `price_tiers` (wholesale/retail)
 - [x] Unique indexes scoped per shop (`shop_id + sku`, `shop_id + barcode`)
 
 **Backend**
@@ -226,7 +226,7 @@
 - [x] Debtors report and customer statements
 - [x] Wallet liability report (total prepaid balances)
 - [x] Shift / cash reconciliation report
-- [ ] Export to CSV / Excel / PDF
+- [x] Export to CSV / Excel / PDF
 - [x] Optional: all-shops summary for owners
 
 ---
@@ -238,14 +238,14 @@
 - [x] Payment methods enable/disable per shop
 - [x] Audit log viewer (who changed price, stock, wallet)
 - [x] Rate limiting and secure cookie settings
-- [ ] Backups (DB) scheduled and tested
+- [x] Backups (DB) scheduled and tested (`shop:backup`, daily 02:30, retention pruning)
 - [x] Soft deletes where history matters (products, customers); never hard delete ledger rows
-- [ ] Queue worker for imports, exports, and notifications
-- [ ] Error monitoring (e.g. Sentry / Flare)
+- [x] Queue worker for imports and notifications, with React polling everywhere (import progress, receipt/reminder/wallet-message status by log id, Messages live log, and a `/queues` monitor page polling pending/failed jobs)
+- [x] Error monitoring (Sentry installed; set `SENTRY_DSN` to activate)
 - [x] Feature test coverage on all money and stock flows
 - [x] Seed realistic demo data (2 shops, 200 products, customers)
 - [x] Performance: indexes on `shop_id`, barcode, sku, `sold_at`; eager loading to avoid N+1
-- [ ] Accessibility and mobile/tablet responsiveness check
+- [x] Accessibility and mobile/tablet responsiveness check (skip link, focus rings, dialog ARIA, contrast pass)
 - [x] Deployment guide and `.env.example` update
 
 ---
@@ -291,14 +291,14 @@
 
 **Backend**
 - [x] Choose providers (e.g. Termii / Africa's Talking / Twilio for SMS; WhatsApp Business Cloud API or Twilio for WhatsApp) and wrap them behind a `MessageChannel` interface
-- [ ] Send receipt after a completed sale (queued, so it never slows checkout)
+- [x] Send receipt after a completed sale (queued, so it never slows checkout)
 - [x] Wallet top-up and repayment confirmations
 - [x] Debt reminders: scheduled command for balances nearing or past due, with configurable frequency
 - [x] Respect opt-in/opt-out, with a daily send cap per customer
 - [x] Phone number normalisation and validation
-- [ ] Delivery status webhooks and retry with backoff
-- [ ] WhatsApp template pre-approval (required for business-initiated messages)
-- [ ] Track provider balance / cost per message
+- [x] Delivery status webhooks and retry with backoff (Termii + WhatsApp endpoints, `shop:retry-failed-messages` hourly)
+- [ ] WhatsApp template pre-approval (required for business-initiated messages) — code supports templates; approval happens in the Meta dashboard
+- [x] Track provider balance / cost per message (Termii balance via `shop:check-provider-balance` + Messages page; Meta exposes no balance API)
 
 **Frontend**
 - [x] Notification settings page (provider keys, templates, enable toggles)
@@ -318,22 +318,22 @@
 - [x] Generate barcodes (Code128 / EAN-13) in the browser or server side
 - [x] Print queue: select products and quantity per label, then print
 - [x] Support common label printers (Zebra ZPL, TSC, Brother, or generic via browser print with exact page sizes)
-- [ ] Bulk print for newly received stock (from a goods receipt)
+- [x] Bulk print for newly received stock (from a goods receipt)
 - [x] Shelf-price label mode (for price changes)
 
 **Receipt printer and cash drawer**
-- [ ] Decide connection method: browser print dialog, WebUSB / Web Serial, or a local print agent (e.g. QZ Tray / a small local service)
-- [ ] ESC/POS thermal receipt output (58mm and 80mm)
-- [ ] Cash drawer kick command sent via the receipt printer (RJ11 drawer) on cash payments
-- [ ] Open drawer manually (permission required, logged to audit trail as "no sale")
-- [ ] Auto-print receipt after checkout (toggle per shop / per device)
-- [ ] Per-device settings (printer name, paper width, auto-open drawer) saved locally
+- [x] Decide connection method: browser print dialog, WebUSB / Web Serial, or a local print agent (e.g. QZ Tray / a small local service) — WebUSB + Web Serial, browser-print fallback
+- [x] ESC/POS thermal receipt output (58mm and 80mm)
+- [x] Cash drawer kick command sent via the receipt printer (RJ11 drawer) on cash payments
+- [x] Open drawer manually (permission required, logged to audit trail as "no sale")
+- [x] Auto-print receipt after checkout (toggle per shop / per device)
+- [x] Per-device settings (printer name, paper width, auto-open drawer) saved locally
 - [x] Fallback to normal browser print if no device is available
-- [ ] Hardware test page ("print test receipt", "open drawer")
+- [x] Hardware test page ("print test receipt", "open drawer")
 
 **Tests / checks**
 - [ ] Test with at least one real thermal printer and one label printer before release
-- [ ] Verify barcode scannability at the smallest label size
+- [ ] Verify barcode scannability at the smallest label size — barcodes generated with JsBarcode (true EAN-13/Code128) with quiet zones fitted to the 47mm label, and UPC-A/EAN-13 check digits validated on save/import; physical scan still to confirm
 
 ### 8.4 Multi-Currency
 
@@ -384,6 +384,6 @@
 
 ## Later (out of scope for now)
 
-- [x] Online store / customer-facing orders
-- [x] Offline-capable PWA POS (local queue, sync)
-- [x] Loyalty points and promotions / coupons
+- [ ] Online store / customer-facing orders
+- [ ] Offline-capable PWA POS (local queue, sync)
+- [ ] Loyalty points and promotions / coupons

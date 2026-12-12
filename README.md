@@ -71,10 +71,15 @@ npm run build
 
 CI lives in `.github/workflows/tests.yml`.
 
+## Accessibility
+
+Desktop and mobile/tablet layouts were audited in the browser across all pages (POS tested at phone/tablet widths via its responsive grid, sidebar collapses to a sheet). Applied: skip-to-content link, visible brass focus rings, dialog `role`/`aria-modal` + labelled close buttons, icon-only buttons labelled, product/logo imagery alt text, and muted text tokens darkened for contrast on paper/dark surfaces. This is an in-house pass, not a certified WCAG audit.
+
 ## Known limitations / next steps (honest list)
 
-- **POS receipts** print via browser print CSS (58/80mm/A4). ESC/POS + cash-drawer kicks (QZ Tray/WebUSB/local agent) are not implemented — see Phase 8.3 in `todo.md`.
-- **Barcode label printing** uses browser print at 50×30mm with CSS-drawn bars; verify scannability with your scanner and prefer your label printer's driver for production.
-- **SMS/WhatsApp** ships with a log provider; real Termii/Twilio/WhatsApp Cloud sending (incl. template pre-approval and webhooks) means implementing `MessageChannel`.
-- Invitation links are shown to the inviter in the UI (in production, email them instead of flashing the URL).
+- **POS receipts** print via browser print CSS (58/80mm/A4) with an ESC/POS path over WebUSB/Web Serial (cash-drawer kick included) from the printer settings page (`/pos/hardware`); browser print remains the fallback. Physical printer testing is still to do.
+- **Barcode label printing** uses browser print at 47×26mm (40 per A4 sheet) with true EAN-13/Code128 bars via JsBarcode; verify scannability with your scanner and prefer your label printer's driver for production.
+- **SMS/WhatsApp** — Termii SMS and Meta WhatsApp Cloud channels are implemented behind `MessageChannel` (set `MESSAGE_PROVIDER=termii|whatsapp` + credentials in `.env`). Termii sender ID must be approved in Termii first; WhatsApp business-initiated sends need an approved template (`WHATSAPP_TEMPLATE_NAME`). Delivery webhooks + retry-with-backoff are in place. Run `php artisan shop:check-messaging` (or see the Go-live checklist on the Messages page) for the exact remaining steps: Termii — approve the sender ID in the dashboard, set `TERMII_API_KEY`, register the `/webhooks/termii` callback URL; WhatsApp — create+approve a utility template with one `{{1}}` body parameter in Meta Business Settings, set `WHATSAPP_TEMPLATE_NAME` to it, and point the Meta webhook at `/webhooks/whatsapp` with `WHATSAPP_VERIFY_TOKEN`.
+- **Backups** run daily via `shop:backup` (gzip dump to `BACKUP_PATH`, retention-pruned; scheduling in `routes/console.php`). Error monitoring via Sentry is installed but inactive until `SENTRY_DSN` is set.
+- Shop invitations are emailed to the invitee (branded template, 7-day expiry); the raw link is only shown to the inviter as a fallback when mail delivery fails.
 - Online storefront & offline PWA sync remain out of scope as planned.

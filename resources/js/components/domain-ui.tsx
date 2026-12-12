@@ -132,6 +132,35 @@ export function statusTone(status: string): string {
     );
 }
 
+/** Live status chip for a queued customer message (receipt / reminder / wallet confirmation). */
+export function MessageStatusChip({ log }: { log: any }) {
+    if (!log) {
+        return null;
+    }
+    const label =
+        log.status === 'queued'
+            ? `Queued · ${log.channel}`
+            : log.status === 'sent'
+              ? `Sent · ${log.channel}`
+              : log.status === 'failed'
+                ? `Failed · ${log.channel}`
+                : `${log.status} · ${log.channel}`;
+    return (
+        <span className="inline-flex items-center gap-2 text-sm">
+            <Badge tone={statusTone(log.status)}>
+                <span
+                    className={log.status === 'queued' ? 'animate-pulse' : ''}
+                >
+                    {label}
+                </span>
+            </Badge>
+            {log.error && (
+                <span className="text-xs text-red-600">{log.error}</span>
+            )}
+        </span>
+    );
+}
+
 export function Field({
     label,
     error,
@@ -271,12 +300,16 @@ export function Modal({
     return (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
             <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={typeof title === 'string' ? title : undefined}
                 className={`modal-panel my-8 w-full ${wide ? 'max-w-3xl' : 'max-w-lg'}`}
             >
                 <div className="flex items-center justify-between border-b px-5 py-3">
                     <h2 className="font-semibold">{title}</h2>
                     <button
                         type="button"
+                        aria-label="Close dialog"
                         onClick={onClose}
                         className="text-gray-400 hover:text-gray-700"
                     >

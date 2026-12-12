@@ -1,5 +1,5 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
     Card,
     PageHeader,
@@ -9,33 +9,72 @@ import {
     money,
 } from '@/components/domain-ui';
 
-/** Decorative Code128-like bars derived from the code — verify scannability with your scanner and use a printer driver for production labels. */
+import JsBarcode from 'jsbarcode';
+
+/**
+ * Real scannable barcode: EAN-13 for 13-digit codes, Code128 otherwise.
+ * A small white quiet zone is kept around the bars and the module width is
+ * fitted to the 47mm label so long codes never overflow the cell.
+ */
 function BarcodeBars({ code }: any) {
-    const bars = [];
-    let seed = 0;
-    for (const ch of code || '') seed += ch.charCodeAt(0) * 7;
-    for (let i = 0; i < 42; i++) {
-        seed = (seed * 31 + i * 17) % 97;
-        bars.push(
-            <span
-                key={i}
-                className="inline-block bg-black [print-color-adjust:exact]"
-                style={{ width: `${1 + (seed % 3)}px`, height: '22px' }}
-            />,
-        );
-    }
+    const ref = useRef<SVGSVGElement>(null);
+
+    useEffect(() => {
+        if (!ref.current || !code) {
+            return;
+        }
+        const value = String(code);
+        const isEan13 = /^\d{13}$/.test(value);
+        // EAN-13 is a fixed 95 modules; Code128 is ~11 modules/char + guards.
+        const approxModules = isEan13 ? 95 : value.length * 11 + 35;
+        const width = Math.max(0.9, Math.min(1.4, 150 / approxModules));
+        const options = {
+            displayValue: false,
+            margin: 4,
+            height: 18,
+            width,
+            background: 'transparent',
+        };
+        try {
+            JsBarcode(ref.current, value, {
+                ...options,
+                format: isEan13 ? 'EAN13' : 'CODE128',
+            });
+        } catch {
+            try {
+                JsBarcode(ref.current, value, {
+                    ...options,
+                    format: 'CODE128',
+                });
+            } catch {
+                // Unencodable value: leave the barcode blank rather than crash printing.
+            }
+        }
+    }, [code]);
+
     return (
-        <div className="flex items-stretch justify-center gap-px overflow-hidden">
-            {bars}
-        </div>
+        <svg
+            ref={ref}
+            className="max-w-full [print-color-adjust:exact]"
+            style={{ background: '#ffffff' }}
+        />
     );
 }
 
-export default function Index({ products, filters }: any) {
+export default function Index({ products, filters, initialSelection }: any) {
     const { currentShop } = usePage().props;
     const [search, setSearch] = useState(filters?.search || '');
     // Selected products with snapshots, so the print queue survives pagination.
-    const [selected, setSelected] = useState<Record<string, any>>({});
+    const [selected, setSelected] = useState<Record<string, any>>(() => {
+        const init: Record<string, any> = {};
+        (initialSelection || []).forEach((entry: any) => {
+            init[entry.product.id] = {
+                product: entry.product,
+                qty: String(entry.qty),
+            };
+        });
+        return init;
+    });
     const [printing, setPrinting] = useState(false);
 
     const queue = Object.values(selected).filter(

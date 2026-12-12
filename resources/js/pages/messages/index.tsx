@@ -11,8 +11,29 @@ import {
     inputCls,
     statusTone,
 } from '@/components/domain-ui';
+import { usePolling } from '@/hooks/use-polling';
 
-export default function Index({ templates, logs, provider }: any) {
+export default function Index({
+    templates,
+    logs,
+    provider,
+    providerBalance,
+    readiness,
+}: any) {
+    const [polledRows, setPolledRows] = useState<any[] | null>(null);
+    // Polled rows win while fresh; Inertia props seed the first paint.
+    const rows = polledRows ?? logs.data ?? [];
+
+    // React polls the message queue feed so queued -> sent/failed updates live.
+    const { polling, lastCheckedAt, refetch } = usePolling<any>({
+        url: '/messages/status',
+        enabled: true,
+        intervalMs: 3000,
+        onData: (json) => setPolledRows(json.logs ?? []),
+    });
+
+    const queuedCount = rows.filter((r: any) => r.status === 'queued').length;
+
     const [form, setForm] = useState({
         channel: 'whatsapp',
         event: 'receipt',
@@ -29,8 +50,74 @@ export default function Index({ templates, logs, provider }: any) {
             <Head title="Messages" />
             <PageHeader
                 title="SMS / WhatsApp"
-                subtitle={`Provider: ${provider} (log provider by default — bind a Termii/Twilio/WhatsApp channel in AppServiceProvider to go live). Opt-outs and daily caps are always respected.`}
+                subtitle={`Provider: ${provider}${providerBalance ? ` · Termii balance ₦${providerBalance}` : ''} (log provider by default — set MESSAGE_PROVIDER=termii or whatsapp to go live). Opt-outs and daily caps are always respected.`}
             />
+
+            {readiness && readiness.length > 0 && (
+                <Card className="mb-6 p-5">
+                    <h2 className="font-semibold">Go-live checklist</h2>
+                    <p className="mt-1 text-xs text-gray-500">
+                        Everything detectable in code. Items marked “manual”
+                        need an approval in the provider dashboard — run{' '}
+                        <code>php artisan shop:check-messaging</code> for the
+                        same list in the terminal.
+                    </p>
+                    <ul className="mt-3 divide-y text-sm">
+                        {readiness.map((check: any) => (
+                            <li
+                                key={check.key}
+                                className="flex items-start gap-3 py-2"
+                            >
+                                <Badge
+                                    tone={
+                                        check.status === 'ok'
+                                            ? 'green'
+                                            : check.status === 'missing'
+                                              ? 'red'
+                                              : check.status === 'action'
+                                                ? 'amber'
+                                                : 'gray'
+                                    }
+                                >
+                                    {check.status === 'ok'
+                                        ? 'Ready'
+                                        : check.status === 'missing'
+                                          ? 'Missing'
+                                          : check.status === 'action'
+                                            ? 'Manual'
+                                            : 'Optional'}
+                                </Badge>
+                                <span>
+                                    <span className="font-medium">
+                                        {check.label}
+                                    </span>
+                                    <span className="block text-xs text-gray-500">
+                                        {check.detail}
+                                    </span>
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </Card>
+            )}
+
+            <div className="mb-4 flex flex-wrap items-center gap-3 text-sm text-gray-500">
+                <span className="flex items-center gap-2">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--theme-brass)]" />
+                    {polling ? 'Live polling' : 'Polling paused'}
+                    {lastCheckedAt
+                        ? ` · checked ${new Date(lastCheckedAt).toLocaleTimeString()}`
+                        : ''}
+                </span>
+                {queuedCount > 0 && (
+                    <span className="font-medium text-[var(--theme-brass-hover)]">
+                        {queuedCount} queued — waiting for the worker…
+                    </span>
+                )}
+                <button className={btnSmall} onClick={() => void refetch()}>
+                    Refresh now
+                </button>
+            </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
                 <Card className="h-fit p-5">
@@ -146,7 +233,7 @@ export default function Index({ templates, logs, provider }: any) {
                             </tr>
                         </thead>
                         <tbody>
-                            {logs.data.map((l: any) => (
+                            {rows.map((l: any) => (
                                 <tr
                                     key={l.id}
                                     className="border-b last:border-0"
@@ -168,8 +255,21 @@ export default function Index({ templates, logs, provider }: any) {
                                     </td>
                                     <td className="px-4 py-2">
                                         <Badge tone={statusTone(l.status)}>
-                                            {l.status}
+                                            <span
+                                                className={
+                                                    l.status === 'queued'
+                                                        ? 'animate-pulse'
+                                                        : ''
+                                                }
+                                            >
+                                                {l.status}
+                                            </span>
                                         </Badge>
+                                        {l.attempts > 0 && (
+                                            <span className="block text-xs text-gray-400">
+                                                attempt {l.attempts}
+                                            </span>
+                                        )}
                                     </td>
                                     <td className="px-4 py-2">
                                         {l.status === 'failed' && (
@@ -178,6 +278,11 @@ export default function Index({ templates, logs, provider }: any) {
                                                 onClick={() =>
                                                     router.post(
                                                         `/messages/${l.id}/retry`,
+                                                        {},
+                                                        {
+                                                            onSuccess: () =>
+                                                                void refetch(),
+                                                        },
                                                     )
                                                 }
                                             >
@@ -189,7 +294,7 @@ export default function Index({ templates, logs, provider }: any) {
                             ))}
                         </tbody>
                     </table>
-                    {logs.data.length === 0 && (
+                    {rows.length === 0 && (
                         <p className="p-5 text-gray-500">
                             No messages sent yet.
                         </p>

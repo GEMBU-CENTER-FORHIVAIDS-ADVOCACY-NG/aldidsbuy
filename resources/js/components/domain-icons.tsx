@@ -9,6 +9,7 @@ import {
     Coins,
     HandCoins,
     LayoutGrid,
+    ListOrdered,
     MessageSquare,
     Package,
     ScrollText,
@@ -44,3 +45,4 @@ export const SettingsIcon = Settings;
 export const CatalogIcon = Tag;
 export const TransferIcon = ArrowLeftRight;
 export const StockTakeIcon = ClipboardCheck;
+export const QueuesIcon = ListOrdered;

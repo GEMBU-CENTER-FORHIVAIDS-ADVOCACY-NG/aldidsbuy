@@ -45,8 +45,16 @@ export default function AppLayout({
               : 'mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6';
 
     return (
-        <AppLayoutTemplate breadcrumbs={breadcrumbs}>
-            <div className={containerClass}>{children}</div>
-        </AppLayoutTemplate>
+        <>
+            <a
+                href="#main-content"
+                className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-[100] focus:rounded-[3px] focus:bg-[var(--theme-brass)] focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+            >
+                Skip to main content
+            </a>
+            <AppLayoutTemplate breadcrumbs={breadcrumbs}>
+                <div className={containerClass}>{children}</div>
+            </AppLayoutTemplate>
+        </>
     );
 }

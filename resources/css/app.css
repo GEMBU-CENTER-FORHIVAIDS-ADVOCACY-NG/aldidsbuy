@@ -96,7 +96,7 @@
     --theme-brass-ring: rgba(168, 135, 42, 0.2);
     --theme-slate: #3a362e;
     --theme-slate-dim: #635d52;
-    --theme-slate-muted: #9c958a;
+    --theme-slate-muted: #857d6f;
     --theme-slate-faint: #c4bfb4;
     --theme-body-bg: #edeae4;
     --cb-color: rgba(168, 135, 42, 0.28);
@@ -160,7 +160,7 @@
     --theme-brass-ring: rgba(201, 164, 58, 0.15);
     --theme-slate: #d4cfc4;
     --theme-slate-dim: #8e887c;
-    --theme-slate-muted: #5a554c;
+    --theme-slate-muted: #8a8478;
     --theme-slate-faint: #3a3630;
     --theme-body-bg: #0d0c0a;
     --cb-color: rgba(201, 164, 58, 0.18);
@@ -549,6 +549,11 @@ select[data-slot='select-trigger'] {
 .cart-items-table tbody td {
     padding-top: 0.25rem;
     padding-bottom: 0.25rem;
+}
+
+:focus-visible {
+    outline: 2px solid var(--theme-brass);
+    outline-offset: 2px;
 }
 
 /* Receipt & barcode-label printing (POS / labels pages) */

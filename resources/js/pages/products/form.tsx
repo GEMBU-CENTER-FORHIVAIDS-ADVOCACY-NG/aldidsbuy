@@ -42,6 +42,17 @@ export default function Form({
         extra_barcodes: (product?.barcodes || [])
             .map((b: any) => b.barcode)
             .join('\n'),
+        variants: (product?.variants || []).map((v: any) => ({
+            name: v.name,
+            sku: v.sku || '',
+            selling_price_major: fromMinor(v.selling_price, decimals),
+            cost_price_major: fromMinor(v.cost_price, decimals),
+        })),
+        price_tiers: (product?.price_tiers || []).map((t: any) => ({
+            name: t.name,
+            min_quantity: String(t.min_quantity),
+            price_major: fromMinor(t.price, decimals),
+        })),
     });
 
     const generate = async () => {
@@ -79,6 +90,21 @@ export default function Form({
                 .split('\n')
                 .map((s: any) => s.trim())
                 .filter(Boolean),
+            variants: d.variants
+                .filter((v: any) => v.name.trim())
+                .map((v: any) => ({
+                    name: v.name,
+                    sku: v.sku || null,
+                    selling_price: toMinor(v.selling_price_major, decimals),
+                    cost_price: toMinor(v.cost_price_major, decimals),
+                })),
+            price_tiers: d.price_tiers
+                .filter((t: any) => t.name.trim())
+                .map((t: any) => ({
+                    name: t.name,
+                    min_quantity: Number(t.min_quantity || 1),
+                    price: toMinor(t.price_major, decimals),
+                })),
         }));
         form.post(product ? `/products/${product.id}` : '/products', {
             forceFormData: true,
@@ -352,6 +378,274 @@ export default function Form({
                             }
                         />
                     </Field>
+
+                    <div>
+                        <div className="mb-2 flex items-center justify-between">
+                            <h3 className="font-medium">Variants</h3>
+                            <button
+                                type="button"
+                                className={btnSecondary}
+                                onClick={() =>
+                                    form.setData('variants', [
+                                        ...form.data.variants,
+                                        {
+                                            name: '',
+                                            sku: '',
+                                            selling_price_major: '',
+                                            cost_price_major: '',
+                                        },
+                                    ])
+                                }
+                            >
+                                + Add variant
+                            </button>
+                        </div>
+                        <p className="mb-2 text-xs text-gray-500">
+                            Size/flavour options with their own prices (e.g.
+                            Small / Large). Leave blank for none.
+                        </p>
+                        {form.data.variants.map((v: any, idx: number) => (
+                            <div key={idx} className="mb-2 flex gap-2">
+                                <input
+                                    className={`${inputCls} flex-1`}
+                                    placeholder="Name (e.g. Large 1kg)"
+                                    value={v.name}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'variants',
+                                            form.data.variants.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              name: (
+                                                                  e.target as unknown as {
+                                                                      value: string;
+                                                                  }
+                                                              ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <input
+                                    className={`${inputCls} w-32`}
+                                    placeholder="SKU"
+                                    value={v.sku}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'variants',
+                                            form.data.variants.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              sku: (
+                                                                  e.target as unknown as {
+                                                                      value: string;
+                                                                  }
+                                                              ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    className={`${inputCls} w-28`}
+                                    placeholder="Cost"
+                                    value={v.cost_price_major}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'variants',
+                                            form.data.variants.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              cost_price_major:
+                                                                  (
+                                                                      e.target as unknown as {
+                                                                          value: string;
+                                                                      }
+                                                                  ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    className={`${inputCls} w-28`}
+                                    placeholder="Selling"
+                                    value={v.selling_price_major}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'variants',
+                                            form.data.variants.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              selling_price_major:
+                                                                  (
+                                                                      e.target as unknown as {
+                                                                          value: string;
+                                                                      }
+                                                                  ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <button
+                                    type="button"
+                                    className="shrink-0 text-red-500"
+                                    aria-label="Remove variant"
+                                    onClick={() =>
+                                        form.setData(
+                                            'variants',
+                                            form.data.variants.filter(
+                                                (_: any, j: number) =>
+                                                    j !== idx,
+                                            ),
+                                        )
+                                    }
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div>
+                        <div className="mb-2 flex items-center justify-between">
+                            <h3 className="font-medium">Price tiers</h3>
+                            <button
+                                type="button"
+                                className={btnSecondary}
+                                onClick={() =>
+                                    form.setData('price_tiers', [
+                                        ...form.data.price_tiers,
+                                        {
+                                            name: '',
+                                            min_quantity: '1',
+                                            price_major: '',
+                                        },
+                                    ])
+                                }
+                            >
+                                + Add tier
+                            </button>
+                        </div>
+                        <p className="mb-2 text-xs text-gray-500">
+                            Quantity-break pricing applied automatically at the
+                            POS (e.g. Wholesale from 12 units).
+                        </p>
+                        {form.data.price_tiers.map((t: any, idx: number) => (
+                            <div key={idx} className="mb-2 flex gap-2">
+                                <input
+                                    className={`${inputCls} flex-1`}
+                                    placeholder="Tier name (e.g. Wholesale)"
+                                    value={t.name}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'price_tiers',
+                                            form.data.price_tiers.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              name: (
+                                                                  e.target as unknown as {
+                                                                      value: string;
+                                                                  }
+                                                              ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <input
+                                    type="number"
+                                    step="0.001"
+                                    min="0"
+                                    className={`${inputCls} w-28`}
+                                    placeholder="Min qty"
+                                    value={t.min_quantity}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'price_tiers',
+                                            form.data.price_tiers.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              min_quantity: (
+                                                                  e.target as unknown as {
+                                                                      value: string;
+                                                                  }
+                                                              ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    className={`${inputCls} w-28`}
+                                    placeholder="Price"
+                                    value={t.price_major}
+                                    onChange={(e) =>
+                                        form.setData(
+                                            'price_tiers',
+                                            form.data.price_tiers.map(
+                                                (x: any, j: number) =>
+                                                    j === idx
+                                                        ? {
+                                                              ...x,
+                                                              price_major: (
+                                                                  e.target as unknown as {
+                                                                      value: string;
+                                                                  }
+                                                              ).value,
+                                                          }
+                                                        : x,
+                                            ),
+                                        )
+                                    }
+                                />
+                                <button
+                                    type="button"
+                                    className="shrink-0 text-red-500"
+                                    aria-label="Remove price tier"
+                                    onClick={() =>
+                                        form.setData(
+                                            'price_tiers',
+                                            form.data.price_tiers.filter(
+                                                (_: any, j: number) =>
+                                                    j !== idx,
+                                            ),
+                                        )
+                                    }
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        ))}
+                    </div>
                     <div className="flex gap-4">
                         <label className="flex items-center gap-2 text-sm">
                             <input

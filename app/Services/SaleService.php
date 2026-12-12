@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Models\Customer;
+use App\Models\PriceTier;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\SaleReturn;
@@ -79,7 +81,8 @@ class SaleService
             foreach ($lines['items'] as $line) {
                 SaleItem::withoutGlobalScope('shop')->create([
                     'shop_id' => $shopId, 'sale_id' => $sale->id,
-                    'product_id' => $line['product']->id, 'product_name' => $line['product']->name,
+                    'product_id' => $line['product']->id, 'product_name' => $line['name_snapshot'],
+                    'variant_id' => $line['variant_id'], 'variant_name' => $line['variant_name'],
                     'quantity' => $line['quantity'], 'unit_price' => $line['unit_price'],
                     'cost_price' => $line['cost_price'], 'discount' => $line['discount'],
                     'tax' => $line['tax'], 'line_total' => $line['line_total'],
@@ -219,6 +222,12 @@ class SaleService
             ->where('shop_id', $shop->id)->whereIn('id', $ids)->get()->keyBy('id');
         $levels = StockLevel::withoutGlobalScope('shop')->where('shop_id', $shop->id)
             ->whereIn('product_id', $ids)->get()->keyBy('product_id');
+        $variantIds = array_map(fn ($i) => (int) ($i['variant_id'] ?? 0), $items);
+        $variants = ProductVariant::withoutGlobalScope('shop')
+            ->where('shop_id', $shop->id)->whereIn('id', array_filter($variantIds))->get()->keyBy('id');
+        $priceTiers = PriceTier::withoutGlobalScope('shop')
+            ->where('shop_id', $shop->id)->whereIn('product_id', $ids)->get()
+            ->groupBy('product_id');
 
         $lines = [];
         $subtotal = 0;
@@ -231,7 +240,22 @@ class SaleService
             if ($qty <= 0) {
                 throw ValidationException::withMessages(['items' => "Quantity for {$product->name} must be positive."]);
             }
-            $unitPrice = isset($item['unit_price']) ? (int) $item['unit_price'] : (int) $product->selling_price;
+            $variant = ! empty($item['variant_id']) ? $variants->get((int) $item['variant_id']) : null;
+            if (! empty($item['variant_id']) && (! $variant || (int) $variant->product_id !== (int) $product->id)) {
+                throw ValidationException::withMessages(['items' => "Variant does not belong to {$product->name}."]);
+            }
+
+            if (isset($item['unit_price'])) {
+                $unitPrice = (int) $item['unit_price'];
+            } elseif ($variant) {
+                $unitPrice = (int) $variant->selling_price;
+            } else {
+                // Price tiers: highest tier whose minimum quantity is met wins.
+                $tier = ($priceTiers->get($product->id) ?? collect())
+                    ->filter(fn ($t) => (float) $t->min_quantity <= $qty)
+                    ->sortByDesc('min_quantity')->first();
+                $unitPrice = $tier ? (int) $tier->price : (int) $product->selling_price;
+            }
             $gross = Money::divRound((int) round($qty * 1000) * $unitPrice, 1000);
             $lineDiscount = isset($item['discount']) ? (int) $item['discount']
                 : (isset($item['discount_bps']) ? Money::percent($gross, (int) $item['discount_bps']) : 0);
@@ -239,7 +263,11 @@ class SaleService
             $subtotal += $gross;
             $lines[] = [
                 'product' => $product, 'quantity' => $qty, 'unit_price' => $unitPrice,
-                'cost_price' => (int) ($levels->get($product->id)?->avg_cost ?? $product->cost_price),
+                'variant_id' => $variant?->id, 'variant_name' => $variant?->name,
+                'name_snapshot' => $variant ? $product->name.' — '.$variant->name : $product->name,
+                'cost_price' => $variant && (int) $variant->cost_price > 0
+                    ? (int) $variant->cost_price
+                    : (int) ($levels->get($product->id)?->avg_cost ?? $product->cost_price),
                 'gross' => $gross, 'discount' => $lineDiscount, 'net' => $gross - $lineDiscount,
             ];
         }

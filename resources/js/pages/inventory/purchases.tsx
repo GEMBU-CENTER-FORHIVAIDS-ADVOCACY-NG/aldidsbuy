@@ -142,6 +142,28 @@ export default function Purchases({
                                         >
                                             Print
                                         </Link>
+                                        {items.some(
+                                            (i: any) =>
+                                                Number(i.quantity_received) > 0,
+                                        ) && (
+                                            <Link
+                                                href={`/labels?items=${items
+                                                    .filter(
+                                                        (i: any) =>
+                                                            Number(
+                                                                i.quantity_received,
+                                                            ) > 0,
+                                                    )
+                                                    .map(
+                                                        (i: any) =>
+                                                            `${i.product_id}:${i.quantity_received}`,
+                                                    )
+                                                    .join(',')}`}
+                                                className={btnSmall}
+                                            >
+                                                Print labels
+                                            </Link>
+                                        )}
                                         {o.status !== 'cancelled' &&
                                             o.status !== 'received' && (
                                                 <button
@@ -361,6 +383,7 @@ export default function Purchases({
                             <button
                                 type="button"
                                 className={btnSmall}
+                                aria-label="Remove item"
                                 onClick={() =>
                                     setLines(lines.filter((_, j) => j !== idx))
                                 }

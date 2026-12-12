@@ -145,6 +145,7 @@ export default function Adjustments({ adjustments, products }: any) {
                                 <button
                                     type="button"
                                     className={btnSmall}
+                                    aria-label="Remove item"
                                     onClick={() =>
                                         setItems(
                                             items.filter((_, j) => j !== idx),

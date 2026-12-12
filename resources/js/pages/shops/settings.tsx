@@ -67,7 +67,8 @@ export default function Settings({
             {invitationUrl && (
                 <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
                     <p className="font-medium">
-                        Invitation link (share this — it expires in 7 days):
+                        Email delivery failed — share this invitation link
+                        manually (it expires in 7 days):
                     </p>
                     <p className="mt-1 break-all text-[var(--theme-brass-hover)]">
                         {invitationUrl}

@@ -3,24 +3,29 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\ShopAccess;
+use App\Jobs\ImportProducts;
 use App\Models\Brand;
 use App\Models\Category;
+use App\Models\PriceTier;
 use App\Models\Product;
 use App\Models\ProductBarcode;
+use App\Models\ProductVariant;
 use App\Models\StockLevel;
 use App\Models\Unit;
 use App\Services\ProductImageOptimizer;
 use App\ShopContext;
 use App\Support\Audit;
-use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use OpenSpout\Common\Entity\Row;
+use OpenSpout\Writer\XLSX\Writer;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ProductController extends Controller
@@ -90,7 +95,7 @@ class ProductController extends Controller
     {
         $this->ensureShopPermission($request, 'products.manage');
         abort_unless($product->shop_id === $this->shop($request)->id, 404);
-        $product->load(['barcodes']);
+        $product->load(['barcodes', 'variants', 'priceTiers']);
 
         return Inertia::render('products/form', ['product' => $product] + $this->formOptions());
     }
@@ -131,7 +136,7 @@ class ProductController extends Controller
     {
         $this->ensureCanViewProducts($request);
         $term = trim((string) $request->input('q', ''));
-        $products = Product::query()->with(['stockLevel', 'unit'])->where('is_active', true)
+        $products = Product::query()->with(['stockLevel', 'unit', 'variants', 'priceTiers'])->where('is_active', true)
             ->when($term !== '', fn ($q) => $q->search($term))
             ->orderBy('name')->limit($request->integer('limit', 30))->get()
             ->map(fn ($p) => [
@@ -141,6 +146,14 @@ class ProductController extends Controller
                 'tax_rate_bps' => $p->tax_rate_bps, 'track_stock' => $p->track_stock,
                 'quantity' => (float) ($p->stockLevel?->quantity ?? 0),
                 'unit' => $p->unit?->name,
+                'variants' => $p->variants->map(fn ($v) => [
+                    'id' => $v->id, 'name' => $v->name, 'sku' => $v->sku,
+                    'selling_price' => $v->selling_price, 'cost_price' => $v->cost_price,
+                ])->values(),
+                'price_tiers' => $p->priceTiers->map(fn ($t) => [
+                    'id' => $t->id, 'name' => $t->name,
+                    'min_quantity' => (float) $t->min_quantity, 'price' => $t->price,
+                ])->values(),
             ]);
 
         return response()->json(['data' => $products]);
@@ -157,9 +170,27 @@ class ProductController extends Controller
     public function importPage(Request $request): Response
     {
         $this->ensureShopPermission($request, 'products.manage');
+        $report = Cache::get(ImportProducts::cacheKeyFor($this->user($request)->id, $this->shop($request)->id))
+            ?? session('import_report');
+        $queued = (bool) session('import_queued', false)
+            || in_array($report['status'] ?? null, ['queued', 'processing'], true);
 
         return Inertia::render('products/import', [
-            'report' => session('import_report'),
+            'report' => $report,
+            'queued' => $queued,
+            'importToken' => $report['token'] ?? session('import_token'),
+        ]);
+    }
+
+    /** Polled by React while the import job runs: queued -> processing -> done|failed. */
+    public function importStatus(Request $request): JsonResponse
+    {
+        $this->ensureShopPermission($request, 'products.manage');
+        $report = Cache::get(ImportProducts::cacheKeyFor($this->user($request)->id, $this->shop($request)->id));
+
+        return response()->json([
+            'status' => $report['status'] ?? 'pending',
+            'report' => $report,
         ]);
     }
 
@@ -168,70 +199,57 @@ class ProductController extends Controller
         $this->ensureShopPermission($request, 'products.manage');
         $request->validate(['file' => ['required', 'file', 'mimes:csv,txt', 'max:5120']]);
         $shopId = $this->shop($request)->id;
-        $handle = fopen($request->file('file')->getRealPath(), 'r');
-        $header = array_map(fn ($h) => strtolower(trim($h)), fgetcsv($handle) ?: []);
-        $imported = 0;
-        $errors = [];
-        $rowNo = 1;
-        while (($row = fgetcsv($handle)) !== false) {
-            $rowNo++;
-            if (count(array_filter($row)) === 0) {
-                continue;
-            }
-            $data = array_combine($header, array_pad($row, count($header), null)) ?: [];
-            try {
-                DB::transaction(function () use ($data, $shopId, &$imported, &$errors) {
-                    $name = trim((string) ($data['name'] ?? ''));
-                    if ($name === '') {
-                        throw new \DomainException('name is required');
-                    }
-                    $sku = trim((string) ($data['sku'] ?? '')) ?: Product::generateSku($shopId);
-                    if (Product::withoutGlobalScope('shop')->where('shop_id', $shopId)->where('sku', $sku)->exists()) {
-                        throw new \DomainException("duplicate SKU {$sku}");
-                    }
-                    $barcode = trim((string) ($data['barcode'] ?? '')) ?: null;
-                    if ($barcode && Product::withoutGlobalScope('shop')->where('shop_id', $shopId)->where('barcode', $barcode)->exists()) {
-                        throw new \DomainException("duplicate barcode {$barcode}");
-                    }
-                    Product::withoutGlobalScope('shop')->create([
-                        'shop_id' => $shopId, 'name' => $name, 'sku' => $sku, 'barcode' => $barcode,
-                        'category_id' => $this->lookupId(Category::class, $shopId, $data['category'] ?? null),
-                        'brand_id' => $this->lookupId(Brand::class, $shopId, $data['brand'] ?? null),
-                        'unit_id' => $this->lookupId(Unit::class, $shopId, $data['unit'] ?? null),
-                        'cost_price' => isset($data['cost_price']) ? Money::parse((string) $data['cost_price']) : 0,
-                        'selling_price' => isset($data['selling_price']) ? Money::parse((string) $data['selling_price']) : 0,
-                        'tax_rate_bps' => isset($data['tax_rate']) ? (int) round(((float) $data['tax_rate']) * 100) : 750,
-                        'reorder_level' => (float) ($data['reorder_level'] ?? 0),
-                        'is_active' => true, 'track_stock' => true,
-                    ]);
-                    $imported++;
-                });
-            } catch (\Throwable $e) {
-                $errors[] = ['row' => $rowNo, 'error' => $e->getMessage()];
-            }
-        }
-        fclose($handle);
+        $userId = $this->user($request)->id;
+        $token = (string) Str::uuid();
 
-        return redirect()->route('products.import')->with('import_report', [
-            'imported' => $imported, 'errors' => $errors,
-        ]);
+        $path = $request->file('file')->storeAs(
+            "imports/{$shopId}",
+            $userId.'-'.Str::random(10).'.csv',
+            'local',
+        );
+        // Seed the pollable status row before dispatch so React sees `queued` instantly.
+        Cache::put(ImportProducts::cacheKeyFor($userId, $shopId), [
+            'status' => 'queued', 'token' => $token, 'imported' => 0, 'errors' => [], 'processed' => 0,
+            'updated_at' => now()->toIso8601String(),
+        ], now()->addHour());
+        ImportProducts::dispatch($shopId, $userId, $path, $token);
+
+        return redirect()->route('products.import')
+            ->with('import_queued', true)
+            ->with('import_token', $token);
     }
 
-    public function export(Request $request): StreamedResponse
+    public function export(Request $request): mixed
     {
         $this->ensureShopPermission($request, 'products.manage');
         $shopId = $this->shop($request)->id;
         $products = Product::query()->with(['category', 'brand', 'unit'])->where('shop_id', $shopId)->orderBy('name')->get();
 
-        return response()->streamDownload(function () use ($products) {
+        $header = ['name', 'sku', 'barcode', 'category', 'brand', 'unit', 'cost_price', 'selling_price', 'tax_rate', 'reorder_level'];
+        $rows = $products->map(fn ($p) => [
+            $p->name, $p->sku, $p->barcode, $p->category?->name, $p->brand?->name, $p->unit?->name,
+            number_format($p->cost_price / 100, 2, '.', ''), number_format($p->selling_price / 100, 2, '.', ''),
+            number_format($p->tax_rate_bps / 100, 2, '.', ''), $p->reorder_level,
+        ])->all();
+
+        if ($request->query('format') === 'xlsx') {
+            $writer = new Writer;
+            $tmp = tempnam(sys_get_temp_dir(), 'xlsx');
+            $writer->openToFile($tmp);
+            $writer->addRow(Row::fromValues($header));
+            foreach ($rows as $row) {
+                $writer->addRow(Row::fromValues(array_map(fn ($v) => $v ?? '', $row)));
+            }
+            $writer->close();
+
+            return response()->download($tmp, 'products.xlsx')->deleteFileAfterSend(true);
+        }
+
+        return response()->streamDownload(function () use ($header, $rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['name', 'sku', 'barcode', 'category', 'brand', 'unit', 'cost_price', 'selling_price', 'tax_rate', 'reorder_level']);
-            foreach ($products as $p) {
-                fputcsv($out, [
-                    $p->name, $p->sku, $p->barcode, $p->category?->name, $p->brand?->name, $p->unit?->name,
-                    number_format($p->cost_price / 100, 2, '.', ''), number_format($p->selling_price / 100, 2, '.', ''),
-                    number_format($p->tax_rate_bps / 100, 2, '.', ''), $p->reorder_level,
-                ]);
+            fputcsv($out, $header);
+            foreach ($rows as $row) {
+                fputcsv($out, $row);
             }
             fclose($out);
         }, 'products.csv', ['Content-Type' => 'text/csv']);
@@ -245,6 +263,16 @@ class ProductController extends Controller
             fputcsv($out, ['Example Rice 5kg', 'RICE5', '1234567890128', 'Groceries', 'ExampleBrand', 'piece', '3500.00', '4200.00', '7.5', '10']);
             fclose($out);
         }, 'products-sample.csv', ['Content-Type' => 'text/csv']);
+    }
+
+    /** Reject 12/13-digit codes with a bad UPC-A/EAN-13 check digit (scanners would reject them too). */
+    private function barcodeChecksumRule(): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail): void {
+            if (is_string($value) && $value !== '' && ! Product::hasValidBarcodeChecksum($value)) {
+                $fail('The :attribute is a 12/13-digit number with an invalid check digit — scanners will reject it.');
+            }
+        };
     }
 
     private function formOptions(): array
@@ -273,7 +301,8 @@ class ProductController extends Controller
             'sku' => ['required', 'string', 'max:64',
                 Rule::unique('products', 'sku')->where('shop_id', $shopId)->ignore($product?->id)],
             'barcode' => ['nullable', 'string', 'max:64',
-                Rule::unique('products', 'barcode')->where('shop_id', $shopId)->ignore($product?->id)],
+                Rule::unique('products', 'barcode')->where('shop_id', $shopId)->ignore($product?->id),
+                $this->barcodeChecksumRule()],
             'category_id' => ['nullable', Rule::exists('categories', 'id')->where('shop_id', $shopId)],
             'brand_id' => ['nullable', Rule::exists('brands', 'id')->where('shop_id', $shopId)],
             'unit_id' => ['nullable', Rule::exists('units', 'id')->where('shop_id', $shopId)],
@@ -285,14 +314,25 @@ class ProductController extends Controller
             'track_stock' => ['required', 'boolean'],
             'image' => ['nullable', 'image', 'max:4096'],
             'barcodes' => ['nullable', 'array'],
-            'barcodes.*' => ['string', 'max:64'],
+            'barcodes.*' => ['string', 'max:64', $this->barcodeChecksumRule()],
+            'variants' => ['nullable', 'array'],
+            'variants.*.name' => ['nullable', 'string', 'max:255'],
+            'variants.*.sku' => ['nullable', 'string', 'max:64'],
+            'variants.*.selling_price' => ['nullable', 'integer', 'min:0'],
+            'variants.*.cost_price' => ['nullable', 'integer', 'min:0'],
+            'price_tiers' => ['nullable', 'array'],
+            'price_tiers.*.name' => ['nullable', 'string', 'max:255'],
+            'price_tiers.*.price' => ['nullable', 'integer', 'min:0'],
+            'price_tiers.*.min_quantity' => ['nullable', 'numeric', 'min:0'],
         ]);
     }
 
     private function saveProduct(Request $request, ?Product $product, array $data, int $shopId): Product
     {
         $barcodes = $data['barcodes'] ?? [];
-        unset($data['barcodes'], $data['image']);
+        $variants = $data['variants'] ?? null;
+        $priceTiers = $data['price_tiers'] ?? null;
+        unset($data['barcodes'], $data['image'], $data['variants'], $data['price_tiers']);
         $data['shop_id'] = $shopId;
         if ($request->hasFile('image')) {
             $oldPath = $product?->image_path;
@@ -314,6 +354,35 @@ class ProductController extends Controller
                 ]);
             }
         }
+        // Variants & price tiers: replace the whole set when submitted.
+        if ($variants !== null) {
+            ProductVariant::withoutGlobalScope('shop')->where('product_id', $product->id)->delete();
+            foreach ($variants as $variant) {
+                if (trim((string) ($variant['name'] ?? '')) === '') {
+                    continue;
+                }
+                ProductVariant::withoutGlobalScope('shop')->create([
+                    'shop_id' => $shopId, 'product_id' => $product->id,
+                    'name' => $variant['name'], 'sku' => $variant['sku'] ?? null,
+                    'selling_price' => (int) ($variant['selling_price'] ?? 0),
+                    'cost_price' => (int) ($variant['cost_price'] ?? 0),
+                ]);
+            }
+        }
+        if ($priceTiers !== null) {
+            PriceTier::withoutGlobalScope('shop')->where('product_id', $product->id)->delete();
+            foreach ($priceTiers as $tier) {
+                if (trim((string) ($tier['name'] ?? '')) === '') {
+                    continue;
+                }
+                PriceTier::withoutGlobalScope('shop')->create([
+                    'shop_id' => $shopId, 'product_id' => $product->id,
+                    'name' => $tier['name'], 'price' => (int) ($tier['price'] ?? 0),
+                    'min_quantity' => (float) ($tier['min_quantity'] ?? 1),
+                ]);
+            }
+        }
+
         Audit::log($product->wasRecentlyCreated ? 'product.created' : 'product.updated', $product, $this->user($request));
 
         return $product;

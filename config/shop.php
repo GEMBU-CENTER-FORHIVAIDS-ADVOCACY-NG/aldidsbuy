@@ -40,6 +40,12 @@ return [
         'api_url' => env('EXCHANGE_RATE_API_URL'), // e.g. https://open.er-api.com/v6/latest/USD
     ],
 
+    'backup' => [
+        'disk' => env('BACKUP_DISK', 'local'),
+        'path' => env('BACKUP_PATH', 'backups'),
+        'retention_days' => (int) env('BACKUP_RETENTION_DAYS', 14),
+    ],
+
     'messaging' => [
         'provider' => env('MESSAGE_PROVIDER', 'log'), // log (default) | whatsapp (Meta Cloud API) | termii (SMS)
         'default_country_code' => env('MESSAGE_DEFAULT_COUNTRY_CODE', '234'),
@@ -54,6 +60,8 @@ return [
             'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
             'access_token' => env('WHATSAPP_ACCESS_TOKEN'),
             'api_version' => env('WHATSAPP_API_VERSION', 'v22.0'),
+            'verify_token' => env('WHATSAPP_VERIFY_TOKEN'),
+            'app_secret' => env('WHATSAPP_APP_SECRET'),
             // Set to an approved template name for business-initiated sends; body becomes {{1}}.
             'template_name' => env('WHATSAPP_TEMPLATE_NAME'),
             'template_language' => env('WHATSAPP_TEMPLATE_LANGUAGE', 'en'),

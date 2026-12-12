@@ -6,9 +6,12 @@ use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    public function test_guests_are_redirected_to_login(): void
+    public function test_home_page_is_the_public_landing_page(): void
     {
-        $this->get('/')->assertRedirect('/login');
+        $response = $this->get('/')->assertOk();
+        $page = $response->viewData('page');
+        $this->assertSame('landing/index', $page['component']);
+
         $this->get('/dashboard')->assertRedirect('/login');
         $this->get('/login')->assertOk();
     }

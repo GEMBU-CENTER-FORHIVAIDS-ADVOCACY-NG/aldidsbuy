@@ -14,6 +14,9 @@ void createInertiaApp({
         switch (true) {
             case name === 'welcome':
                 return null;
+            case name.startsWith('landing/'):
+                // Public marketing page renders its own full-bleed layout.
+                return null;
             case name.startsWith('auth/'):
                 return AuthLayout;
             case name.startsWith('invitations/'):

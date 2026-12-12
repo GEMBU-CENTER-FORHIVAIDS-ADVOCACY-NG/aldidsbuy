@@ -1,10 +1,12 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
     Badge,
     Card,
     ConfirmDialog,
     Field,
+    MessageStatusChip,
     PageHeader,
     btnDanger,
     btnPrimary,
@@ -13,6 +15,9 @@ import {
     money,
     statusTone,
 } from '@/components/domain-ui';
+import { isTerminalMessageStatus, usePolling } from '@/hooks/use-polling';
+import { loadDeviceSettings, printBytes } from '@/lib/devicePrint';
+import { buildReceiptBytes } from '@/lib/escpos';
 
 export default function Show({
     sale,
@@ -21,8 +26,52 @@ export default function Show({
     canReturn,
     canCreate,
     canSendMessage,
+    receiptLog: initialReceiptLog,
 }: any) {
     const { currentShop, errors } = usePage().props;
+    const [polledReceiptLog, setPolledReceiptLog] = useState<any>(null);
+    const receiptStatusRef = useRef<string | undefined>(
+        initialReceiptLog?.status,
+    );
+
+    useEffect(() => {
+        receiptStatusRef.current = initialReceiptLog?.status;
+    }, [initialReceiptLog]);
+
+    // Polled value wins for the same log; new Inertia props start a new poll.
+    const receiptLog =
+        polledReceiptLog && polledReceiptLog.id === initialReceiptLog?.id
+            ? polledReceiptLog
+            : initialReceiptLog;
+
+    // React polls while the queued receipt is with the worker.
+    usePolling<any>({
+        url: receiptLog?.id
+            ? `/sales/${sale.id}/receipt-status?log_id=${receiptLog.id}`
+            : null,
+        enabled: receiptLog?.status === 'queued',
+        intervalMs: 2000,
+        stopWhen: (json) => isTerminalMessageStatus(json.status),
+        onData: (json) => {
+            const next = json.receipt_log;
+            if (!next) {
+                return;
+            }
+            const previous = receiptStatusRef.current;
+            receiptStatusRef.current = next.status;
+            setPolledReceiptLog(next);
+            if (previous === 'queued' && next.status === 'sent') {
+                toast.success(`Receipt sent via ${next.channel}.`);
+            } else if (previous === 'queued' && next.status === 'failed') {
+                toast.error(
+                    `Receipt delivery failed: ${next.error || 'unknown error'}`,
+                );
+            } else if (previous === 'queued' && next.status === 'skipped') {
+                toast.warning(`Receipt skipped: ${next.error || ''}`);
+            }
+        },
+    });
+
     const [voidReason, setVoidReason] = useState('');
     const [confirmAction, setConfirmAction] = useState<any>(null);
     const [returnItems, setReturnItems] = useState(() =>
@@ -60,6 +109,79 @@ export default function Show({
         });
     };
 
+    const sendThermal = async () => {
+        const settings = loadDeviceSettings();
+        const items = (sale.sale_items || sale.saleItems || []).map(
+            (i: any) => ({
+                name: i.product_name,
+                quantity: Number(i.quantity),
+                lineTotal: i.line_total,
+            }),
+        );
+        const payments = (sale.sale_payments || sale.salePayments || []).map(
+            (p: any) => ({
+                method: p.method,
+                amount: p.base_amount ?? p.amount,
+            }),
+        );
+        const hasCash = payments.some((p: any) => p.method === 'cash');
+        const bytes = buildReceiptBytes(
+            {
+                shopName: shop?.name || currentShop?.name || 'AldidsBuy',
+                address: shop?.address,
+                phone: shop?.phone,
+                header: shop?.receipt_header,
+                footer: shop?.receipt_footer,
+                invoiceNo: sale.invoice_no,
+                dateLabel: sale.sold_at
+                    ? new Date(sale.sold_at).toLocaleString()
+                    : '',
+                items,
+                subtotal: sale.subtotal,
+                discount: sale.discount,
+                tax: sale.tax,
+                total: sale.total,
+                paid: sale.paid_amount,
+                due: sale.due_amount,
+                payments,
+                currencyCode: shop?.currency_code,
+                paperMm: shop?.receipt_paper === '58mm' ? 58 : 80,
+            },
+            { openDrawer: settings.autoOpenDrawer && hasCash },
+        );
+
+        if (settings.transport === 'browser') {
+            window.print();
+            return;
+        }
+
+        const result = await printBytes(bytes, settings);
+        if (result.ok) {
+            toast.success(result.message);
+        } else {
+            toast.error(`${result.message} Falling back to browser print.`);
+            window.print();
+        }
+    };
+
+    const autoPrintedRef = useRef(false);
+    useEffect(() => {
+        const settings = loadDeviceSettings();
+        if (
+            settings.autoPrint &&
+            sale.status === 'completed' &&
+            !autoPrintedRef.current
+        ) {
+            autoPrintedRef.current = true;
+            const timer = setTimeout(() => {
+                void sendThermal();
+            }, 600);
+            return () => clearTimeout(timer);
+        }
+        // Only on mount for a just-completed sale.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     return (
         <>
             <Head title={`Sale ${sale.invoice_no || sale.id}`} />
@@ -73,6 +195,12 @@ export default function Show({
                             onClick={() => window.print()}
                         >
                             Reprint receipt
+                        </button>
+                        <button
+                            className={btnSecondary}
+                            onClick={() => void sendThermal()}
+                        >
+                            Thermal printer
                         </button>
                         {canSendMessage && sale.customer_id && (
                             <button
@@ -232,6 +360,16 @@ export default function Show({
                                 {sale.status}
                             </Badge>
                         </p>
+                        {receiptLog && (
+                            <div className="mt-3">
+                                <MessageStatusChip log={receiptLog} />
+                                {receiptLog.status === 'queued' && (
+                                    <span className="ml-2 text-xs text-gray-500">
+                                        Sending in the background…
+                                    </span>
+                                )}
+                            </div>
+                        )}
                         {sale.status === 'held' && (
                             <div className="mt-4 rounded-[3px] border border-[var(--theme-brass-ring)] bg-[var(--theme-brass-dim)] p-4 text-sm">
                                 <p className="font-medium">

@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\Category;
 use App\Models\Customer;
+use App\Models\PriceTier;
+use App\Models\ProductVariant;
 use App\Models\Sale;
 use App\Services\SaleService;
 use App\Services\StockService;
@@ -11,6 +13,7 @@ use App\Services\WalletService;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
+use Spatie\Activitylog\Models\Activity;
 use Tests\TestCase;
 
 class SaleTest extends TestCase
@@ -229,6 +232,59 @@ class SaleTest extends TestCase
         $search = $this->actingAs($user)->get('/pos?search=UniqueWidget')->assertOk()->viewData('page');
         $this->assertSame(1, $search['props']['products']['total']);
         $this->assertSame('UniqueWidget', $search['props']['products']['data'][0]['name']);
+    }
+
+    public function test_variant_and_price_tier_pricing(): void
+    {
+        [$user, $team] = $this->makeShopUser();
+        $product = $this->makeProduct($team, ['selling_price' => 150_00, 'cost_price' => 100_00], 50);
+        $large = ProductVariant::withoutGlobalScope('shop')->create([
+            'shop_id' => $team->id, 'product_id' => $product->id, 'name' => 'Large',
+            'selling_price' => 200_00, 'cost_price' => 130_00,
+        ]);
+        PriceTier::withoutGlobalScope('shop')->create([
+            'shop_id' => $team->id, 'product_id' => $product->id, 'name' => 'Wholesale',
+            'price' => 120_00, 'min_quantity' => 5,
+        ]);
+        $sales = app(SaleService::class);
+
+        // Variant pricing + snapshot naming.
+        $variantSale = $sales->create($team->id, [
+            'items' => [['product_id' => $product->id, 'variant_id' => $large->id, 'quantity' => 1]],
+            'payments' => [['method' => 'cash', 'amount' => 200_00]],
+        ], $user)['sale'];
+        $item = $variantSale->saleItems()->withoutGlobalScope('shop')->first();
+        $this->assertSame(200_00, (int) $item->unit_price);
+        $this->assertSame('Large', $item->variant_name);
+        $this->assertStringContainsString('Large', $item->product_name);
+        $this->assertSame(130_00, (int) $item->cost_price);
+
+        // Tier pricing kicks in at the minimum quantity (5 × ₦120 = ₦600).
+        $tierSale = $sales->create($team->id, [
+            'items' => [['product_id' => $product->id, 'quantity' => 5]],
+            'payments' => [['method' => 'cash', 'amount' => 600_00]],
+        ], $user)['sale'];
+        $this->assertSame(120_00, (int) $tierSale->saleItems()->withoutGlobalScope('shop')->first()->unit_price);
+        $this->assertSame(600_00, (int) $tierSale->total);
+
+        // Below the tier threshold the base selling price applies.
+        $baseSale = $sales->create($team->id, [
+            'items' => [['product_id' => $product->id, 'quantity' => 2]],
+            'payments' => [['method' => 'cash', 'amount' => 300_00]],
+        ], $user)['sale'];
+        $this->assertSame(150_00, (int) $baseSale->saleItems()->withoutGlobalScope('shop')->first()->unit_price);
+    }
+
+    public function test_manual_drawer_opening_is_audit_logged(): void
+    {
+        [$user, $team] = $this->makeShopUser();
+
+        $this->actingAs($user)->get('/pos/hardware')->assertOk();
+        $this->actingAs($user)->post('/pos/drawer-opened')->assertRedirect();
+
+        $activity = Activity::where('description', 'drawer.opened')->latest()->first();
+        $this->assertNotNull($activity);
+        $this->assertSame($team->id, (int) $activity->properties->get('shop_id'));
     }
 
     public function test_pos_product_grid_filters_by_category(): void

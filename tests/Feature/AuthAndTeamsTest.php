@@ -3,11 +3,13 @@
 namespace Tests\Feature;
 
 use App\Enums\ShopRole;
+use App\Mail\ShopInvitation;
 use App\Models\Membership;
 use App\Models\Team;
 use App\Models\User;
 use App\ShopContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
 class AuthAndTeamsTest extends TestCase
@@ -71,12 +73,24 @@ class AuthAndTeamsTest extends TestCase
 
     public function test_invitation_flow_adds_member_with_invited_role(): void
     {
+        Mail::fake();
         [$owner, $team] = $this->makeShopUser();
 
-        $response = $this->actingAs($owner)->post('/shops/invitations', [
+        $this->actingAs($owner)->post('/shops/invitations', [
             'email' => 'cashier@example.com', 'role' => 'cashier',
-        ]);
-        $url = session('invitation_url');
+        ])->assertRedirect('/shops/settings')
+            ->assertSessionHas('success', 'Invitation emailed to cashier@example.com as cashier. It expires in 7 days.')
+            ->assertSessionMissing('invitation_url');
+
+        $url = null;
+        Mail::assertSent(ShopInvitation::class, function ($mail) use (&$url, $team) {
+            $url = $mail->url;
+
+            return $mail->hasTo('cashier@example.com')
+                && $mail->shopName === $team->name
+                && $mail->role === 'cashier'
+                && str_contains($mail->url, '/invitations/');
+        });
         $this->assertNotEmpty($url);
         $token = basename($url);
 

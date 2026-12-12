@@ -101,15 +101,43 @@ class Product extends Model
         $shopId ??= app(ShopContext::class)->id();
         do {
             $code = '2'.str_pad((string) random_int(0, 99_999_999_999), 11, '0', STR_PAD_LEFT); // 12 digits + check digit = EAN-13
-            // EAN-13 style check digit
-            $sum = 0;
-            for ($i = 0; $i < 12; $i++) {
-                $sum += ((int) $code[$i]) * ($i % 2 === 0 ? 1 : 3);
-            }
-            $code .= (string) ((10 - ($sum % 10)) % 10);
+            $code .= (string) static::ean13CheckDigit($code);
         } while (static::withoutGlobalScope('shop')->where('shop_id', $shopId)->where('barcode', $code)->exists());
 
         return $code;
+    }
+
+    /** EAN-13 check digit for the first 12 digits (odd positions ×1, even ×3). */
+    public static function ean13CheckDigit(string $firstTwelveDigits): int
+    {
+        $sum = 0;
+        for ($i = 0; $i < 12; $i++) {
+            $sum += ((int) $firstTwelveDigits[$i]) * ($i % 2 === 0 ? 1 : 3);
+        }
+
+        return (10 - ($sum % 10)) % 10;
+    }
+
+    /**
+     * True when a 12-digit UPC-A or 13-digit EAN-13 code carries a valid
+     * check digit. Other barcode formats (e.g. Code128 SKUs) return true —
+     * they have no checksum to verify.
+     */
+    public static function hasValidBarcodeChecksum(string $barcode): bool
+    {
+        if (preg_match('/^\d{13}$/', $barcode)) {
+            return static::ean13CheckDigit(substr($barcode, 0, 12)) === (int) $barcode[12];
+        }
+        if (preg_match('/^\d{12}$/', $barcode)) {
+            $sum = 0;
+            for ($i = 0; $i < 11; $i++) {
+                $sum += ((int) $barcode[$i]) * ($i % 2 === 0 ? 3 : 1);
+            }
+
+            return (10 - ($sum % 10)) % 10 === (int) $barcode[11];
+        }
+
+        return true;
     }
 
     public static function generateSku(?int $shopId = null): string

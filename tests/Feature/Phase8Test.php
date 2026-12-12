@@ -161,6 +161,13 @@ class Phase8Test extends TestCase
 
         $search = $this->actingAs($user)->get('/labels?search=LabelItem05')->assertOk()->viewData('page');
         $this->assertSame(1, $search['props']['products']['total']);
+
+        // Bulk print from a goods receipt preselects quantities.
+        $first = \App\Models\Product::query()->where('shop_id', $team->id)->orderBy('name')->first();
+        $bulk = $this->actingAs($user)->get('/labels?items='.$first->id.':7')->assertOk()->viewData('page');
+        $this->assertCount(1, $bulk['props']['initialSelection']);
+        $this->assertSame(7, $bulk['props']['initialSelection'][0]['qty']);
+        $this->assertSame($first->id, $bulk['props']['initialSelection'][0]['product']['id']);
     }
 
     public function test_dashboard_kpis_and_chart_data(): void

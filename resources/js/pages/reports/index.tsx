@@ -36,6 +36,12 @@ function Section({ title, children, exportType }: any) {
                             >
                                 PDF
                             </a>
+                            <a
+                                className="text-[var(--theme-brass-hover)] hover:underline"
+                                href={`/reports/export/${exportType}${rangeQs}${rangeQs ? '&' : '?'}format=xlsx`}
+                            >
+                                Excel
+                            </a>
                         </span>
                     )}
                 </div>

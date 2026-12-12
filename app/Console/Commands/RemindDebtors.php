@@ -14,17 +14,16 @@ class RemindDebtors extends Command
 
     public function handle(MessageService $messages): int
     {
-        $sent = 0;
-        $skipped = 0;
+        $queued = 0;
         $wallets = Wallet::withoutGlobalScope('shop')->where('balance', '<', 0)->with('customer')->get();
         foreach ($wallets as $wallet) {
             if (! $wallet->customer) {
                 continue;
             }
-            $log = $messages->sendDebtReminder($wallet->customer, $this->option('channel'));
-            $log->status === 'sent' ? $sent++ : $skipped++;
+            $messages->queueDebtReminder($wallet->customer, $this->option('channel'));
+            $queued++;
         }
-        $this->info("Debt reminders: {$sent} sent, {$skipped} skipped.");
+        $this->info("Debt reminders queued: {$queued}.");
 
         return self::SUCCESS;
     }

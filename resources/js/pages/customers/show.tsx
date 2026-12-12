@@ -1,9 +1,11 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
     Badge,
     Card,
     Field,
+    MessageStatusChip,
     Modal,
     PageHeader,
     Pagination,
@@ -16,8 +18,15 @@ import {
     toMinor,
     TotalsFooter,
 } from '@/components/domain-ui';
+import { isTerminalMessageStatus, usePolling } from '@/hooks/use-polling';
 
-export default function Show({ customer, transactions, txTotals, aging }: any) {
+export default function Show({
+    customer,
+    transactions,
+    txTotals,
+    aging,
+    latestMessage: initialMessage,
+}: any) {
     const { currentShop, permissions, errors } = usePage().props;
     const decimals = currentShop?.currency_decimals ?? 2;
     const can = (p: any) =>
@@ -27,6 +36,46 @@ export default function Show({ customer, transactions, txTotals, aging }: any) {
     const [method, setMethod] = useState('cash');
     const [note, setNote] = useState('');
     const [range, setRange] = useState({ from: '', to: '' });
+    const [polledMessage, setPolledMessage] = useState<any>(null);
+    const messageStatusRef = useRef<string | undefined>(initialMessage?.status);
+
+    useEffect(() => {
+        messageStatusRef.current = initialMessage?.status;
+    }, [initialMessage]);
+
+    // Polled value wins for the same log; new Inertia props start a new poll.
+    const latestMessage =
+        polledMessage && polledMessage.id === initialMessage?.id
+            ? polledMessage
+            : initialMessage;
+
+    // React polls while the queued message is with the worker.
+    usePolling<any>({
+        url: latestMessage?.id
+            ? `/customers/${customer.id}/message-status?log_id=${latestMessage.id}`
+            : null,
+        enabled: latestMessage?.status === 'queued',
+        intervalMs: 2000,
+        stopWhen: (json) => isTerminalMessageStatus(json.status),
+        onData: (json) => {
+            const next = json.message;
+            if (!next) {
+                return;
+            }
+            const previous = messageStatusRef.current;
+            messageStatusRef.current = next.status;
+            setPolledMessage(next);
+            if (previous === 'queued' && next.status === 'sent') {
+                toast.success(`Message sent via ${next.channel}.`);
+            } else if (previous === 'queued' && next.status === 'failed') {
+                toast.error(
+                    `Message delivery failed: ${next.error || 'unknown error'}`,
+                );
+            } else if (previous === 'queued' && next.status === 'skipped') {
+                toast.warning(`Message skipped: ${next.error || ''}`);
+            }
+        },
+    });
 
     const submitWallet = (e: any) => {
         e.preventDefault();
@@ -121,6 +170,17 @@ export default function Show({ customer, transactions, txTotals, aging }: any) {
                     hint={`Terms: ${customer.credit_terms_days} days`}
                 />
             </div>
+
+            {latestMessage && (
+                <div className="mt-4">
+                    <MessageStatusChip log={latestMessage} />
+                    {latestMessage.status === 'queued' && (
+                        <span className="ml-2 text-xs text-gray-500">
+                            Sending in the background…
+                        </span>
+                    )}
+                </div>
+            )}
 
             <div className="mt-4 flex flex-wrap gap-2">
                 {can('wallet.topup') && (

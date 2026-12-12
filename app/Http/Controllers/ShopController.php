@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\ShopRole;
 use App\Http\Controllers\Concerns\ShopAccess;
+use App\Mail\ShopInvitation as ShopInvitationMail;
 use App\Models\Membership;
 use App\Models\Team;
 use App\Models\TeamInvitation;
@@ -14,6 +15,7 @@ use App\Support\ShopProvisioning;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -137,13 +139,36 @@ class ShopController extends Controller
             'invited_by' => $this->user($request)->id,
             'expires_at' => now()->addDays(7),
         ]);
-        Audit::log('shop.invited', $invitation, $this->user($request), $shop, ['email' => $data['email'], 'role' => $data['role']]);
-
         $url = route('invitations.accept.show', $token);
+
+        // Email the invite; only fall back to flashing the raw link when
+        // mail delivery fails, so tokens are not routinely shown in the UI.
+        $emailed = false;
+        try {
+            Mail::to($data['email'])->send(new ShopInvitationMail(
+                shopName: $shop->name,
+                role: $data['role'],
+                inviterName: $this->user($request)->name,
+                url: $url,
+                expiresAtLabel: $invitation->expires_at->format('d M Y'),
+            ));
+            $emailed = true;
+        } catch (\Throwable) {
+            $emailed = false;
+        }
+
+        Audit::log('shop.invited', $invitation, $this->user($request), $shop, [
+            'email' => $data['email'], 'role' => $data['role'], 'emailed' => $emailed,
+        ]);
+
+        if ($emailed) {
+            return redirect()->route('shops.settings')
+                ->with('success', "Invitation emailed to {$data['email']} as {$data['role']}. It expires in 7 days.");
+        }
 
         return redirect()->route('shops.settings')
             ->with('invitation_url', $url)
-            ->with('success', "Invitation created for {$data['email']}. Share the link shown below (in production this is emailed).");
+            ->with('success', "Invitation created for {$data['email']}, but the email could not be sent — share the link below manually. It expires in 7 days.");
     }
 
     public function revokeInvitation(Request $request, TeamInvitation $invitation): RedirectResponse

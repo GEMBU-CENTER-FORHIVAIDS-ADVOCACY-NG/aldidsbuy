@@ -13,9 +13,11 @@ use App\Models\Supplier;
 use App\Models\SupplierBill;
 use App\Models\SupplierPayment;
 use App\Services\MessageService;
-use App\Services\Messaging\MessageChannel;
+use App\Services\MessagingReadiness;
 use App\Services\PayableService;
+use App\Services\ProviderBalanceService;
 use App\Support\Money;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -113,6 +115,23 @@ class Phase8Controller extends Controller
         abort_unless($this->can($request, 'labels.print'), 403);
         $shopId = $this->shop($request)->id;
 
+        // Bulk print from a goods receipt: ?items={productId}:{qty},{id}:{qty}
+        $initialSelection = [];
+        if ($request->filled('items')) {
+            $quantities = [];
+            foreach (explode(',', (string) $request->input('items')) as $pair) {
+                [$id, $qty] = array_pad(explode(':', $pair, 2), 2, '0');
+                if ((int) $id > 0 && (int) $qty > 0) {
+                    $quantities[(int) $id] = ($quantities[(int) $id] ?? 0) + (int) $qty;
+                }
+            }
+            $initialSelection = Product::query()->where('shop_id', $shopId)
+                ->whereIn('id', array_keys($quantities))
+                ->get(['id', 'name', 'sku', 'barcode', 'selling_price'])
+                ->map(fn ($p) => ['product' => $p, 'qty' => $quantities[$p->id]])
+                ->values()->all();
+        }
+
         return Inertia::render('labels/index', [
             'products' => Product::query()->where('shop_id', $shopId)->where('is_active', true)
                 ->when($request->filled('search'), fn ($q) => $q->search($request->input('search')))
@@ -120,6 +139,7 @@ class Phase8Controller extends Controller
                 ->paginate(20)
                 ->withQueryString(),
             'filters' => $request->only(['search']),
+            'initialSelection' => $initialSelection,
         ]);
     }
 
@@ -133,6 +153,8 @@ class Phase8Controller extends Controller
             'logs' => MessageLog::query()->with('customer')->where('shop_id', $shopId)
                 ->latest()->paginate(25)->withQueryString(),
             'provider' => config('shop.messaging.provider'),
+            'providerBalance' => app(ProviderBalanceService::class)->balance(),
+            'readiness' => app(MessagingReadiness::class)->checks(),
         ]);
     }
 
@@ -153,19 +175,40 @@ class Phase8Controller extends Controller
         return back()->with('success', 'Template saved.');
     }
 
+    /** Polled by React on the Messages page (latest logs for this shop). */
+    public function messagesStatus(Request $request): JsonResponse
+    {
+        abort_unless($this->can($request, 'messages.send') || $this->can($request, 'reports.view'), 403);
+        $shopId = $this->shop($request)->id;
+
+        return response()->json([
+            'logs' => MessageLog::query()->with('customer:id,name')->where('shop_id', $shopId)
+                ->latest()->limit(25)->get()->map(fn ($l) => [
+                    'id' => $l->id, 'customer_id' => $l->customer_id, 'to' => $l->to,
+                    'channel' => $l->channel, 'status' => $l->status, 'error' => $l->error,
+                    'attempts' => (int) $l->attempts, 'provider_id' => $l->provider_id,
+                    'body' => $l->body, 'customer' => $l->customer,
+                    'reference_type' => $l->reference_type, 'reference_id' => $l->reference_id,
+                    'created_at' => $l->created_at?->toIso8601String(),
+                    'sent_at' => $l->sent_at?->toIso8601String(),
+                    'updated_at' => $l->updated_at?->toIso8601String(),
+                ]),
+            'checked_at' => now()->toIso8601String(),
+        ]);
+    }
+
     public function retryMessage(Request $request, MessageLog $log): RedirectResponse
     {
         abort_unless($log->shop_id === $this->shop($request)->id, 404);
         abort_unless($this->can($request, 'messages.send'), 403);
-        if ($log->customer_id && $log->status === 'failed' && $this->messages->phoneLooksValid($log->to)) {
-            $channel = app(MessageChannel::class);
-            $result = $channel->send($log->channel, $log->to, $log->body);
-            $log->update([
-                'status' => $result['error'] ? 'failed' : 'sent', 'error' => $result['error'],
-                'provider_id' => $result['provider_id'] ?? $log->provider_id, 'sent_at' => $result['error'] ? null : now(),
-            ]);
+        $customer = $log->customer_id
+            ? Customer::withoutGlobalScope('shop')->with('wallet')->where('shop_id', $log->shop_id)->find($log->customer_id)
+            : null;
 
-            return back()->with('success', $result['error'] ? 'Retry failed: '.$result['error'] : 'Message resent.');
+        if ($customer && $log->status === 'failed' && $this->messages->phoneLooksValid($log->to)) {
+            $this->messages->queueSend((int) $log->shop_id, $customer, $log->channel, 'retry', [], $log->body, $log->reference_type, $log->reference_id !== null ? (int) $log->reference_id : null);
+
+            return back()->with('success', 'Retry queued — watch its status update live.');
         }
 
         return back()->with('success', 'Message cannot be retried (opt-out or invalid phone).');
@@ -180,15 +223,14 @@ class Phase8Controller extends Controller
             'channel' => ['nullable', 'string', 'in:sms,whatsapp'],
         ]);
         $shopId = $this->shop($request)->id;
-        $sent = 0;
+        $queued = 0;
+        $logIds = [];
         foreach (Customer::withoutGlobalScope('shop')->where('shop_id', $shopId)->whereIn('id', $data['customer_ids'])->get() as $customer) {
-            $log = $this->messages->sendDebtReminder($customer, $data['channel'] ?? 'sms');
-            if ($log->status === 'sent') {
-                $sent++;
-            }
+            $logIds[] = $this->messages->queueDebtReminder($customer, $data['channel'] ?? 'sms')->id;
+            $queued++;
         }
 
-        return back()->with('success', "{$sent} reminder(s) sent.");
+        return back()->with('success', "{$queued} reminder(s) queued.")->with('message_log_ids', $logIds);
     }
 
     // ----- 8.4 Currencies -----

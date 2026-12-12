@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\ShopAccess;
 use App\Models\Customer;
+use App\Models\MessageLog;
 use App\Models\Wallet;
 use App\Services\DebtAgingService;
 use App\Services\MessageService;
@@ -11,6 +12,7 @@ use App\Services\WalletService;
 use App\Support\Audit;
 use App\Support\Money;
 use DomainException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -107,8 +109,13 @@ class CustomerController extends Controller
                 coalesce(sum(amount), 0) as net')
             ->first();
 
+        $latestMessage = session('message_log_id')
+            ? MessageLog::withoutGlobalScope('shop')->where('shop_id', $customer->shop_id)->find(session('message_log_id'))
+            : MessageLog::withoutGlobalScope('shop')->where('shop_id', $customer->shop_id)->where('customer_id', $customer->id)->latest()->first();
+
         return Inertia::render('customers/show', [
             'customer' => array_merge($customer->toArray(), ['balance' => (int) $wallet->balance]),
+            'latestMessage' => $latestMessage ? $this->messagePayload($latestMessage) : null,
             'transactions' => $query->paginate(25)->withQueryString(),
             'txTotals' => [
                 'count' => (int) $t->tx_count,
@@ -149,9 +156,9 @@ class CustomerController extends Controller
             'note' => ['nullable', 'string', 'max:500'],
         ]);
         $tx = $this->wallets->topUp($customer->shop_id, $customer, $data['amount'], $data['method'], null, $this->user($request), $data['note'] ?? null);
-        $this->maybeNotify($customer, 'top_up', $tx);
+        $log = $this->maybeNotify($customer, 'top_up', $tx);
 
-        return back()->with('success', 'Wallet topped up.');
+        return back()->with('success', 'Wallet topped up.')->with('message_log_id', $log?->id);
     }
 
     public function repay(Request $request, Customer $customer): RedirectResponse
@@ -164,9 +171,9 @@ class CustomerController extends Controller
             'note' => ['nullable', 'string', 'max:500'],
         ]);
         $tx = $this->wallets->repay($customer->shop_id, $customer, $data['amount'], $data['method'], null, $this->user($request), $data['note'] ?? null);
-        $this->maybeNotify($customer, 'repayment', $tx);
+        $log = $this->maybeNotify($customer, 'repayment', $tx);
 
-        return back()->with('success', 'Repayment recorded.');
+        return back()->with('success', 'Repayment recorded.')->with('message_log_id', $log?->id);
     }
 
     public function adjust(Request $request, Customer $customer): RedirectResponse
@@ -203,8 +210,16 @@ class CustomerController extends Controller
             ];
         });
 
+        $debtorIds = $rows->pluck('customer_id')->all();
+        $latestPerCustomer = $debtorIds === [] ? collect() : MessageLog::withoutGlobalScope('shop')
+            ->where('shop_id', $shopId)->whereIn('customer_id', $debtorIds)
+            ->latest()->get()->unique('customer_id');
+
         return Inertia::render('customers/debtors', [
             'debtors' => $rows,
+            'latestReminders' => $latestPerCustomer->mapWithKeys(fn ($l) => [
+                (int) $l->customer_id => $this->messagePayload($l),
+            ]),
             'totals' => [
                 '0-30' => (int) $rows->sum(fn ($r) => $r['aging']['0-30']),
                 '31-60' => (int) $rows->sum(fn ($r) => $r['aging']['31-60']),
@@ -220,9 +235,55 @@ class CustomerController extends Controller
         abort_unless($customer->shop_id === $this->shop($request)->id, 404);
         abort_unless($this->can($request, 'messages.send'), 403);
         $data = $request->validate(['channel' => ['nullable', 'string', 'in:sms,whatsapp']]);
-        $log = $this->messages->sendDebtReminder($customer, $data['channel'] ?? 'sms');
+        $log = $this->messages->queueDebtReminder($customer, $data['channel'] ?? 'sms');
 
-        return back()->with('success', $log->status === 'sent' ? 'Reminder sent.' : "Reminder not sent: {$log->error}");
+        return back()->with('success', 'Reminder queued — it will be sent shortly.')->with('message_log_id', $log->id);
+    }
+
+    /** Polled by React while a queued reminder/confirmation is delivered. */
+    public function messageStatus(Request $request, Customer $customer): JsonResponse
+    {
+        abort_unless($customer->shop_id === $this->shop($request)->id, 404);
+        abort_unless($this->can($request, 'customers.view') || $this->can($request, 'messages.send'), 403);
+
+        $log = $request->filled('log_id')
+            ? MessageLog::withoutGlobalScope('shop')->where('shop_id', $customer->shop_id)->find($request->integer('log_id'))
+            : MessageLog::withoutGlobalScope('shop')->where('shop_id', $customer->shop_id)->where('customer_id', $customer->id)->latest()->first();
+
+        return response()->json([
+            'status' => $log?->status ?? 'none',
+            'message' => $log ? $this->messagePayload($log) : null,
+        ]);
+    }
+
+    /** Bulk-reminder feed for the debtors page: latest log per requested customer. */
+    public function reminderStatuses(Request $request): JsonResponse
+    {
+        abort_unless($this->can($request, 'messages.send') || $this->can($request, 'reports.view'), 403);
+        $shopId = $this->shop($request)->id;
+        $ids = collect(explode(',', (string) $request->query('ids', '')))
+            ->map(fn ($v) => (int) $v)->filter()->unique()->values();
+
+        $logs = $ids->isEmpty() ? collect() : MessageLog::withoutGlobalScope('shop')
+            ->where('shop_id', $shopId)->whereIn('customer_id', $ids)
+            ->latest()->get()->unique('customer_id');
+
+        return response()->json([
+            'reminders' => $logs->mapWithKeys(fn ($l) => [(int) $l->customer_id => $this->messagePayload($l)]),
+        ]);
+    }
+
+    private function messagePayload(MessageLog $log): array
+    {
+        return [
+            'id' => $log->id, 'customer_id' => $log->customer_id, 'channel' => $log->channel,
+            'to' => $log->to, 'status' => $log->status, 'error' => $log->error,
+            'attempts' => (int) $log->attempts, 'provider_id' => $log->provider_id,
+            'reference_type' => $log->reference_type, 'reference_id' => $log->reference_id,
+            'sent_at' => $log->sent_at?->toIso8601String(),
+            'created_at' => $log->created_at?->toIso8601String(),
+            'updated_at' => $log->updated_at?->toIso8601String(),
+        ];
     }
 
     private function validateCustomer(Request $request, int $shopId, ?Customer $customer = null): array
@@ -242,17 +303,19 @@ class CustomerController extends Controller
         ]);
     }
 
-    private function maybeNotify(Customer $customer, string $event, $tx): void
+    private function maybeNotify(Customer $customer, string $event, $tx): ?MessageLog
     {
         // Best-effort confirmation; never block the financial operation on messaging.
         try {
             $channel = $customer->whatsapp_opt_in ? 'whatsapp' : 'sms';
             $customer->loadMissing('wallet');
-            $this->messages->send($customer->shop_id, $customer, $channel, $event, [
+
+            return $this->messages->queueSend($customer->shop_id, $customer, $channel, $event, [
                 'amount' => Money::format((int) $tx->amount),
-            ]);
+            ], null, $tx::class, (int) $tx->id);
         } catch (\Throwable) {
             // logged via message_logs when possible; ignore otherwise
+            return null;
         }
     }
 }

@@ -12,6 +12,7 @@ import {
     POSIcon,
     PayablesIcon,
     ProductsIcon,
+    QueuesIcon,
     SalesIcon,
     SettingsIcon,
     SuppliersIcon,
@@ -172,6 +173,12 @@ const NAV_GROUPS: NavGroup[] = [
                 href: '/messages',
                 icon: MessagesIcon,
                 permission: 'messages.send',
+            },
+            {
+                title: 'Queues',
+                href: '/queues',
+                icon: QueuesIcon,
+                permission: 'shop.settings',
             },
             {
                 title: 'Currencies',

@@ -128,10 +128,14 @@ class ReportController extends Controller
         ])->values()->all();
     }
 
-    public function export(Request $request, string $type): StreamedResponse
+    public function export(Request $request, string $type): mixed
     {
         abort_unless($this->can($request, 'reports.view'), 403);
-        ['title' => $title, 'header' => $header, 'rows' => $rows] = $this->buildReportData($request, $type);
+        ['title' => $title, 'header' => $header, 'rows' => $rows, 'totals' => $totals] = $this->buildReportData($request, $type);
+
+        if ($request->query('format') === 'xlsx') {
+            return $this->downloadXlsx("{$type}-report.xlsx", $header, $rows, $totals);
+        }
 
         return response()->streamDownload(function () use ($header, $rows) {
             $out = fopen('php://output', 'w');
@@ -179,6 +183,23 @@ class ReportController extends Controller
             'totals' => $totals,
         ])->setPaper('a4', $landscape ? 'landscape' : 'portrait')
             ->download("{$type}-report.pdf");
+    }
+
+    protected function downloadXlsx(string $filename, array $header, array $rows, array $totals = []): mixed
+    {
+        $writer = new \OpenSpout\Writer\XLSX\Writer;
+        $tmp = tempnam(sys_get_temp_dir(), 'xlsx');
+        $writer->openToFile($tmp);
+        $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues($header));
+        foreach ($rows as $row) {
+            $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues(array_map(fn ($v) => $v ?? '', $row)));
+        }
+        if (array_filter($totals, fn ($v) => $v !== '' && $v !== null) !== []) {
+            $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues(array_map(fn ($v) => $v ?? '', $totals)));
+        }
+        $writer->close();
+
+        return response()->download($tmp, $filename)->deleteFileAfterSend(true);
     }
 
     /**

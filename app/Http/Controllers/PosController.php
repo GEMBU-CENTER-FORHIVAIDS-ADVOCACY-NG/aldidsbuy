@@ -6,13 +6,16 @@ use App\Http\Controllers\Concerns\ShopAccess;
 use App\Models\Category;
 use App\Models\Customer;
 use App\Models\Expense;
+use App\Models\MessageLog;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SalePayment;
 use App\Models\Shift;
 use App\Services\MessageService;
 use App\Services\SaleService;
+use App\Support\Audit;
 use DomainException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -32,7 +35,7 @@ class PosController extends Controller
 
         // Paginated product grid (search filters server-side; cart state is
         // preserved client-side across page changes via Inertia preserveState).
-        $products = Product::query()->with(['stockLevel', 'unit'])->where('shop_id', $shop->id)
+        $products = Product::query()->with(['stockLevel', 'unit', 'variants', 'priceTiers'])->where('shop_id', $shop->id)
             ->where('is_active', true)
             ->when($request->filled('search'), fn ($q) => $q->search($request->input('search')))
             ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')))
@@ -64,6 +67,23 @@ class PosController extends Controller
         ]);
     }
 
+    public function hardware(Request $request): Response
+    {
+        abort_unless($this->can($request, 'sales.create') || $this->can($request, 'shop.settings'), 403);
+
+        return Inertia::render('pos/hardware');
+    }
+
+    /** Record a manual cash-drawer opening ("no sale") in the audit trail. */
+    public function drawerOpened(Request $request): RedirectResponse
+    {
+        $this->ensureShopPermission($request, 'sales.create');
+        $shop = $this->shop($request);
+        Audit::log('drawer.opened', $shop, $this->user($request), $shop, ['source' => 'pos-hardware-page']);
+
+        return back()->with('success', 'Drawer opening logged to the audit trail.');
+    }
+
     public function checkout(Request $request): RedirectResponse
     {
         $this->ensureShopPermission($request, 'sales.create');
@@ -82,12 +102,14 @@ class PosController extends Controller
         }
 
         $sale = $result['sale'];
+        $receiptLog = null;
         if ($request->boolean('send_receipt') && $sale->customer_id) {
-            $this->messages->sendReceipt($sale, $request->input('receipt_channel', 'whatsapp'));
+            $receiptLog = $this->messages->queueReceipt($sale, $request->input('receipt_channel', 'whatsapp'));
         }
 
         return redirect()->route('sales.show', $sale)
             ->with('sale_id', $sale->id)
+            ->with('receipt_log_id', $receiptLog?->id)
             ->with('success', "Sale {$sale->invoice_no} completed. Change due: {$result['change']}");
     }
 
@@ -181,12 +203,18 @@ class PosController extends Controller
         abort_unless($sale->shop_id === $this->shop($request)->id, 404);
         $sale->load(['saleItems', 'salePayments', 'customer', 'cashier', 'saleReturns.saleReturnItems']);
 
+        $receiptLog = session('receipt_log_id')
+            ? MessageLog::withoutGlobalScope('shop')
+                ->where('shop_id', $sale->shop_id)->find(session('receipt_log_id'))
+            : $this->messages->latestForReference((int) $sale->shop_id, Sale::class, (int) $sale->id);
+
         return Inertia::render('sales/show', $this->salePayload($sale) + [
             'shop' => $this->shop($request),
             'canVoid' => $this->can($request, 'sales.void'),
             'canReturn' => $this->can($request, 'sales.return'),
             'canCreate' => $this->can($request, 'sales.create'),
             'canSendMessage' => $this->can($request, 'messages.send'),
+            'receiptLog' => $receiptLog ? $this->messagePayload($receiptLog) : null,
         ]);
     }
 
@@ -233,9 +261,39 @@ class PosController extends Controller
         abort_unless($sale->shop_id === $this->shop($request)->id, 404);
         abort_unless($this->can($request, 'messages.send'), 403);
         $data = $request->validate(['channel' => ['nullable', 'string', 'in:sms,whatsapp']]);
-        $log = $this->messages->sendReceipt($sale, $data['channel'] ?? 'whatsapp');
+        $log = $this->messages->queueReceipt($sale, $data['channel'] ?? 'whatsapp');
 
-        return back()->with('success', $log?->status === 'sent' ? 'Receipt sent.' : ('Receipt not sent: '.($log?->error ?? 'no customer')));
+        return back()
+            ->with('receipt_log_id', $log?->id)
+            ->with('success', $log ? 'Receipt queued — sending in the background.' : 'Receipt not queued: no customer on this sale.');
+    }
+
+    /** Polled by React while a queued receipt is delivered. */
+    public function receiptStatus(Request $request, Sale $sale): JsonResponse
+    {
+        abort_unless($sale->shop_id === $this->shop($request)->id, 404);
+        abort_unless($this->can($request, 'messages.send') || $this->can($request, 'sales.view') || $this->can($request, 'sales.create'), 403);
+
+        $log = $request->filled('log_id')
+            ? MessageLog::withoutGlobalScope('shop')->where('shop_id', $sale->shop_id)->find($request->integer('log_id'))
+            : $this->messages->latestForReference((int) $sale->shop_id, Sale::class, (int) $sale->id);
+
+        return response()->json([
+            'status' => $log?->status ?? 'none',
+            'receipt_log' => $log ? $this->messagePayload($log) : null,
+        ]);
+    }
+
+    private function messagePayload(MessageLog $log): array
+    {
+        return [
+            'id' => $log->id, 'channel' => $log->channel, 'to' => $log->to,
+            'status' => $log->status, 'error' => $log->error,
+            'attempts' => (int) $log->attempts, 'provider_id' => $log->provider_id,
+            'sent_at' => $log->sent_at?->toIso8601String(),
+            'created_at' => $log->created_at?->toIso8601String(),
+            'updated_at' => $log->updated_at?->toIso8601String(),
+        ];
     }
 
     // ----- Shifts -----
@@ -341,6 +399,14 @@ class PosController extends Controller
             'selling_price' => $p->selling_price, 'cost_price' => $p->cost_price,
             'tax_rate_bps' => $p->tax_rate_bps, 'track_stock' => $p->track_stock,
             'quantity' => (float) ($p->stockLevel?->quantity ?? 0), 'unit' => $p->unit?->name,
+            'variants' => $p->relationLoaded('variants') ? $p->variants->map(fn ($v) => [
+                'id' => $v->id, 'name' => $v->name, 'sku' => $v->sku,
+                'selling_price' => $v->selling_price, 'cost_price' => $v->cost_price,
+            ])->values() : [],
+            'price_tiers' => $p->relationLoaded('priceTiers') ? $p->priceTiers->map(fn ($t) => [
+                'id' => $t->id, 'name' => $t->name,
+                'min_quantity' => (float) $t->min_quantity, 'price' => $t->price,
+            ])->values() : [],
         ];
     }
 

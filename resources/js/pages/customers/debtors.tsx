@@ -1,18 +1,98 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
     Card,
+    MessageStatusChip,
     PageHeader,
     StatCard,
     btnPrimary,
     money,
 } from '@/components/domain-ui';
+import { usePolling } from '@/hooks/use-polling';
 
-export default function Debtors({ debtors, totals }: any) {
+export default function Debtors({ debtors, totals, latestReminders }: any) {
     const { currentShop, permissions } = usePage().props;
     const canSend =
         permissions.includes('*') || permissions.includes('messages.send');
     const [selected, setSelected] = useState<any[]>([]);
+    const [polledReminders, setPolledReminders] = useState<any>({});
+    const reminderStatusRef = useRef<Record<string, string>>(
+        Object.fromEntries(
+            Object.entries(latestReminders ?? {}).map(([id, log]: any) => [
+                id,
+                log.status,
+            ]),
+        ),
+    );
+
+    // Track freshly queued reminders (arriving via Inertia props) for toasts.
+    useEffect(() => {
+        Object.entries(latestReminders ?? {}).forEach(([id, log]: any) => {
+            reminderStatusRef.current[id] = log.status;
+        });
+    }, [latestReminders]);
+
+    // Polled entries win over props only when they are the same/newer log.
+    const reminders = useMemo(() => {
+        const merged: any = { ...(latestReminders ?? {}) };
+        Object.entries(polledReminders).forEach(([id, log]: any) => {
+            if (!merged[id] || log.id >= merged[id].id) {
+                merged[id] = log;
+            }
+        });
+        return merged;
+    }, [latestReminders, polledReminders]);
+
+    const debtorIds = useMemo(
+        () => debtors.map((d: any) => d.customer_id),
+        [debtors],
+    );
+    const namesById = useMemo(
+        () =>
+            Object.fromEntries(
+                debtors.map((d: any) => [d.customer_id, d.name]),
+            ),
+        [debtors],
+    );
+    const queuedCount = Object.values(reminders).filter(
+        (log: any) => log?.status === 'queued',
+    ).length;
+
+    // React polls the reminder queue while any reminder is in flight.
+    usePolling<any>({
+        url: debtorIds.length
+            ? `/customers/reminders/status?ids=${debtorIds.join(',')}`
+            : null,
+        enabled: queuedCount > 0,
+        intervalMs: 2000,
+        stopWhen: (json) =>
+            !Object.values(json.reminders ?? {}).some(
+                (log: any) => log?.status === 'queued',
+            ),
+        onData: (json) => {
+            const next = json.reminders ?? {};
+            Object.entries(next).forEach(([id, log]: any) => {
+                const previous = reminderStatusRef.current[id];
+                if (previous === 'queued' && log.status !== 'queued') {
+                    const name = namesById[id] || 'Customer';
+                    if (log.status === 'sent') {
+                        toast.success(`Reminder sent to ${name}.`);
+                    } else if (log.status === 'failed') {
+                        toast.error(
+                            `Reminder to ${name} failed: ${log.error || 'unknown error'}`,
+                        );
+                    } else if (log.status === 'skipped') {
+                        toast.warning(
+                            `Reminder to ${name} skipped: ${log.error || ''}`,
+                        );
+                    }
+                }
+                reminderStatusRef.current[id] = log.status;
+            });
+            setPolledReminders((prev: any) => ({ ...prev, ...next }));
+        },
+    });
 
     const toggle = (id: any) =>
         setSelected((s) =>
@@ -46,6 +126,17 @@ export default function Debtors({ debtors, totals }: any) {
                     )
                 }
             />
+            {queuedCount > 0 && (
+                <div
+                    role="status"
+                    className="mb-4 rounded-[3px] border border-[var(--theme-brass-ring)] bg-[var(--theme-brass-dim)] px-4 py-3 text-sm"
+                >
+                    <span className="animate-pulse font-medium">
+                        {queuedCount} reminder(s) queued
+                    </span>{' '}
+                    — sending in the background; this page updates live.
+                </div>
+            )}
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
                 <StatCard
                     label="0–30 days"
@@ -125,6 +216,24 @@ export default function Debtors({ debtors, totals }: any) {
                                     {money(d.aging['90+'], currentShop)}
                                 </td>
                                 <td className="px-4 py-3 text-right">
+                                    {(() => {
+                                        const log = reminders[d.customer_id];
+                                        const recent =
+                                            log &&
+                                            Date.now() -
+                                                new Date(
+                                                    log.created_at,
+                                                ).getTime() <
+                                                10 * 60 * 1000;
+                                        return log &&
+                                            (log.status === 'queued' ||
+                                                log.status === 'failed' ||
+                                                recent) ? (
+                                            <span className="mr-2 align-middle">
+                                                <MessageStatusChip log={log} />
+                                            </span>
+                                        ) : null;
+                                    })()}
                                     {canSend && (
                                         <button
                                             className="text-[var(--theme-brass-hover)] hover:underline"

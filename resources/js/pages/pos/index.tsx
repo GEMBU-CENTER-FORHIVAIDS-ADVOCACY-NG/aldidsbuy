@@ -5,6 +5,7 @@ import {
     Badge,
     Card,
     ConfirmDialog,
+    Modal,
     PageHeader,
     Pagination,
     ProductImage,
@@ -23,6 +24,19 @@ function newIdempotencyKey(): string {
     return crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
 }
 
+/** Highest price tier whose minimum quantity is met, if any. */
+function tierPriceFor(product: any, qty: number): number | null {
+    const tiers = (product?.price_tiers || []).filter(
+        (t: any) => qty >= Number(t.min_quantity),
+    );
+    if (tiers.length === 0) {
+        return null;
+    }
+    return [...tiers].sort(
+        (a: any, b: any) => Number(b.min_quantity) - Number(a.min_quantity),
+    )[0].price;
+}
+
 /** Map a held sale's snapshot lines back into editable cart lines. */
 function cartFromHeldSale(sale: any, taxBps: number): any[] {
     return (sale.sale_items || sale.saleItems || []).map((i: any) => ({
@@ -33,6 +47,13 @@ function cartFromHeldSale(sale: any, taxBps: number): any[] {
             tax_rate_bps: taxBps,
             track_stock: true,
         },
+        variant: i.variant_id
+            ? {
+                  id: i.variant_id,
+                  name: i.variant_name,
+                  selling_price: i.unit_price,
+              }
+            : null,
         quantity: Number(i.quantity),
         discountMajor: '',
     }));
@@ -135,11 +156,12 @@ export default function Pos({
 
     const totals = useMemo(() => {
         const lines = cart.map((line) => {
+            const unitPrice =
+                line.variant?.selling_price ??
+                tierPriceFor(line.product, Number(line.quantity) || 0) ??
+                line.product.selling_price;
             const gross = Math.round(
-                ((Number(line.quantity) || 0) *
-                    1000 *
-                    line.product.selling_price) /
-                    1000,
+                ((Number(line.quantity) || 0) * 1000 * unitPrice) / 1000,
             );
             const discount = Math.min(
                 toMinor(line.discountMajor, decimals),
@@ -222,18 +244,34 @@ export default function Pos({
         return [];
     };
 
-    const addToCart = (product: any) => {
+    const addToCart = (product: any, variant: any = null) => {
+        const sameLine = (l: any) =>
+            l.product.id === product.id &&
+            (l.variant?.id || null) === (variant?.id || null);
         setCart((prev) => {
-            const existing = prev.find((l) => l.product.id === product.id);
+            const existing = prev.find(sameLine);
             if (existing)
                 return prev.map((l) =>
-                    l.product.id === product.id
+                    sameLine(l)
                         ? { ...l, quantity: Number(l.quantity) + 1 }
                         : l,
                 );
-            return [...prev, { product, quantity: 1, discountMajor: '' }];
+            return [
+                ...prev,
+                { product, variant, quantity: 1, discountMajor: '' },
+            ];
         });
         scanRef.current?.focus();
+    };
+
+    const [variantProduct, setVariantProduct] = useState<any>(null);
+
+    const handleProductClick = (product: any) => {
+        if (product.variants?.length > 0) {
+            setVariantProduct(product);
+        } else {
+            addToCart(product);
+        }
     };
 
     const onScan = async (e: any) => {
@@ -262,6 +300,7 @@ export default function Pos({
     const payloadItems = () =>
         cart.map((l) => ({
             product_id: l.product.id,
+            ...(l.variant?.id ? { variant_id: l.variant.id } : {}),
             quantity: Number(l.quantity),
             discount: toMinor(l.discountMajor, decimals),
         }));
@@ -398,11 +437,16 @@ export default function Pos({
                 title="Point of Sale"
                 subtitle="Scan or search products, build the cart, then take payment. Stock & wallet update atomically."
                 actions={
-                    <Link href="/shifts" className={btnSecondary}>
-                        {openShift
-                            ? `Shift open · float ${money(openShift.opening_float, currentShop)}`
-                            : 'Open a shift'}
-                    </Link>
+                    <>
+                        <Link href="/pos/hardware" className={btnSecondary}>
+                            Printer settings
+                        </Link>
+                        <Link href="/shifts" className={btnSecondary}>
+                            {openShift
+                                ? `Shift open · float ${money(openShift.opening_float, currentShop)}`
+                                : 'Open a shift'}
+                        </Link>
+                    </>
                 }
             />
 
@@ -511,7 +555,7 @@ export default function Pos({
                         {productPage.data.map((p: any) => (
                             <button
                                 key={p.id}
-                                onClick={() => addToCart(p)}
+                                onClick={() => handleProductClick(p)}
                                 className="rounded-xl border border-gray-200 bg-white p-3 text-left shadow-sm hover:border-[var(--theme-brass)] hover:shadow"
                             >
                                 <div className="mb-2 aspect-[4/3] overflow-hidden rounded-[3px] border border-[var(--theme-border-mid)]">
@@ -740,6 +784,13 @@ export default function Pos({
                                             <td className="min-w-0 py-1.5 pr-2">
                                                 <p className="truncate font-medium">
                                                     {line.product.name}
+                                                    {line.variant && (
+                                                        <span className="font-normal text-gray-400">
+                                                            {' '}
+                                                            —{' '}
+                                                            {line.variant.name}
+                                                        </span>
+                                                    )}
                                                 </p>
                                             </td>
                                             <td className="py-1.5 pr-2">
@@ -808,6 +859,7 @@ export default function Pos({
                                             <td className="py-1.5 text-right">
                                                 <button
                                                     className="text-red-500"
+                                                    aria-label="Remove item"
                                                     onClick={() =>
                                                         setCart(
                                                             cart.filter(
@@ -1013,6 +1065,7 @@ export default function Pos({
                                         <button
                                             type="button"
                                             className="shrink-0 text-red-500"
+                                            aria-label="Remove item"
                                             onClick={() =>
                                                 setPayments(
                                                     payments.filter(
@@ -1124,6 +1177,53 @@ export default function Pos({
                 </div>
             </div>
 
+            <Modal
+                open={!!variantProduct}
+                title={variantProduct?.name || 'Choose variant'}
+                onClose={() => setVariantProduct(null)}
+            >
+                <div className="space-y-2">
+                    <button
+                        type="button"
+                        className="flex w-full items-center justify-between rounded-[3px] border border-[var(--theme-border-mid)] bg-[var(--theme-surface-card)] px-3 py-2 text-left text-sm hover:border-[var(--theme-brass)]"
+                        onClick={() => {
+                            addToCart(variantProduct);
+                            setVariantProduct(null);
+                        }}
+                    >
+                        <span>Base product</span>
+                        <span className="font-semibold">
+                            {money(
+                                variantProduct?.selling_price || 0,
+                                currentShop,
+                            )}
+                        </span>
+                    </button>
+                    {(variantProduct?.variants || []).map((v: any) => (
+                        <button
+                            key={v.id}
+                            type="button"
+                            className="flex w-full items-center justify-between rounded-[3px] border border-[var(--theme-border-mid)] bg-[var(--theme-surface-card)] px-3 py-2 text-left text-sm hover:border-[var(--theme-brass)]"
+                            onClick={() => {
+                                addToCart(variantProduct, v);
+                                setVariantProduct(null);
+                            }}
+                        >
+                            <span>
+                                {v.name}
+                                {v.sku && (
+                                    <span className="ml-2 text-xs text-gray-400">
+                                        {v.sku}
+                                    </span>
+                                )}
+                            </span>
+                            <span className="font-semibold">
+                                {money(v.selling_price, currentShop)}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            </Modal>
             <ConfirmDialog
                 open={!!confirmAction}
                 title={confirmAction?.title || 'Are you sure?'}

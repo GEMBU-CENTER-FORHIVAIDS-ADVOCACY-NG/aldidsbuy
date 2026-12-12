@@ -6,13 +6,27 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EmailVerificationOtpController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\InvitationController;
+use App\Http\Controllers\LandingController;
 use App\Http\Controllers\Phase8Controller;
 use App\Http\Controllers\PosController;
 use App\Http\Controllers\ProductController;
+use App\Http\Controllers\QueueController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ShopController;
 use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\Webhooks\TermiiWebhookController;
+use App\Http\Controllers\Webhooks\WhatsAppWebhookController;
 use Illuminate\Support\Facades\Route;
+
+// Public landing page — guests see AldidsBuy marketing with login/register CTAs.
+Route::get('/', LandingController::class)->name('home');
+
+// Provider delivery-status webhooks (no auth; provider signatures verified where supported).
+Route::post('/webhooks/termii', TermiiWebhookController::class)
+    ->name('webhooks.termii')->middleware('throttle:120,1');
+Route::get('/webhooks/whatsapp', [WhatsAppWebhookController::class, 'verify'])->name('webhooks.whatsapp.verify');
+Route::post('/webhooks/whatsapp', [WhatsAppWebhookController::class, 'handle'])
+    ->name('webhooks.whatsapp')->middleware('throttle:120,1');
 
 // Login / register / logout / password reset / email verification / 2FA / passkeys
 // are provided by Laravel Fortify (see FortifyServiceProvider + config/fortify.php),
@@ -30,7 +44,6 @@ Route::get('/invitations/{token}', [InvitationController::class, 'show'])->name(
 Route::post('/invitations/{token}', [InvitationController::class, 'accept'])->name('invitations.accept');
 
 Route::middleware(['auth', 'verified'])->group(function () {
-    Route::redirect('/', '/dashboard')->name('home');
     Route::get('/dashboard', DashboardController::class)->name('dashboard');
 
     // Shops (teams)
@@ -48,6 +61,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/products/search', [ProductController::class, 'search'])->name('products.search');
     Route::get('/products/generate', [ProductController::class, 'generateBarcode'])->name('products.generate');
     Route::get('/products/import', [ProductController::class, 'importPage'])->name('products.import');
+    Route::get('/products/import/status', [ProductController::class, 'importStatus'])->name('products.import.status');
     Route::post('/products/import', [ProductController::class, 'import'])->name('products.import.store');
     Route::get('/products/export', [ProductController::class, 'export'])->name('products.export');
     Route::get('/products/sample.csv', [ProductController::class, 'sampleCsv'])->name('products.sample');
@@ -87,7 +101,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     // Customers & wallet
     Route::get('/customers/debtors', [CustomerController::class, 'debtors'])->name('customers.debtors');
-    Route::post('/customers/reminders', [CustomerController::class, 'sendBulkReminders'])->name('customers.reminders.bulk');
+    Route::get('/customers/reminders/status', [CustomerController::class, 'reminderStatuses'])->name('customers.reminders.status');
+    Route::post('/customers/reminders', [Phase8Controller::class, 'sendBulkReminders'])->name('customers.reminders.bulk');
+    Route::get('/customers/{customer}/message-status', [CustomerController::class, 'messageStatus'])->name('customers.message-status');
     Route::resource('customers', CustomerController::class)->except(['create', 'edit']);
     Route::post('/customers/{customer}/wallet/top-up', [CustomerController::class, 'topUp'])->name('customers.wallet.top-up');
     Route::post('/customers/{customer}/wallet/repay', [CustomerController::class, 'repay'])->name('customers.wallet.repay');
@@ -96,6 +112,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     // POS & sales
     Route::get('/pos', [PosController::class, 'index'])->name('pos.index');
+    Route::get('/pos/hardware', [PosController::class, 'hardware'])->name('pos.hardware');
+    Route::post('/pos/drawer-opened', [PosController::class, 'drawerOpened'])->name('pos.drawer');
     Route::post('/pos/sales', [PosController::class, 'checkout'])->name('pos.checkout');
     Route::post('/pos/hold', [PosController::class, 'hold'])->name('pos.hold');
     Route::post('/pos/sales/{sale}/resume', [PosController::class, 'resume'])->name('pos.resume');
@@ -105,6 +123,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/sales/{sale}/void', [PosController::class, 'voidSale'])->name('sales.void');
     Route::post('/sales/{sale}/return', [PosController::class, 'returnSale'])->name('sales.return');
     Route::post('/sales/{sale}/send-receipt', [PosController::class, 'sendReceipt'])->name('sales.send-receipt');
+    Route::get('/sales/{sale}/receipt-status', [PosController::class, 'receiptStatus'])->name('sales.receipt-status');
 
     // Shifts
     Route::get('/shifts', [PosController::class, 'shifts'])->name('shifts.index');
@@ -124,12 +143,19 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/payables/suppliers/{supplier}/statement', [Phase8Controller::class, 'supplierStatement'])->name('payables.statement');
     Route::get('/labels', [Phase8Controller::class, 'labels'])->name('labels.index');
     Route::get('/messages', [Phase8Controller::class, 'messages'])->name('messages.index');
+    Route::get('/messages/status', [Phase8Controller::class, 'messagesStatus'])->name('messages.status');
     Route::post('/messages/templates', [Phase8Controller::class, 'storeTemplate'])->name('messages.templates.store');
     Route::post('/messages/{log}/retry', [Phase8Controller::class, 'retryMessage'])->name('messages.retry');
     Route::get('/currencies', [Phase8Controller::class, 'currencies'])->name('currencies.index');
     Route::post('/currencies', [Phase8Controller::class, 'storeCurrency'])->name('currencies.store');
     Route::post('/currencies/rates', [Phase8Controller::class, 'storeRate'])->name('currencies.rates.store');
     Route::get('/audit', [Phase8Controller::class, 'audit'])->name('audit.index');
+
+    // Queue monitor (React polls /queues/status)
+    Route::get('/queues', [QueueController::class, 'index'])->name('queues.index');
+    Route::get('/queues/status', [QueueController::class, 'status'])->name('queues.status');
+    Route::post('/queues/failed/{uuid}/retry', [QueueController::class, 'retryFailed'])->name('queues.failed.retry');
+    Route::delete('/queues/failed/{uuid}', [QueueController::class, 'forgetFailed'])->name('queues.failed.forget');
 });
 
 // Starter-kit account settings: profile, security (password + 2FA + passkeys), appearance.
