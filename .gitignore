@@ -14,7 +14,9 @@
 /.zed
 /auth.json
 /node_modules
-/public/build
+# public/build is committed: the production server has no Node.js, so
+# pre-built frontend assets (incl. manifest.json / fonts-manifest.json)
+# ship with the repo. Rebuild locally with `npm run build` before pushing.
 /public/fonts-manifest.dev.json
 /public/hot
 /public/storage

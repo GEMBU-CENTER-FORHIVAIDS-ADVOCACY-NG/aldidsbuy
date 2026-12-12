@@ -1,0 +1,2 @@
+# Product and shop images are deployed with the repo (the production
+# server has no build step), so uploads under public/ are tracked.

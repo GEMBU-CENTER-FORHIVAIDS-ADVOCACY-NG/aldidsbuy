@@ -21,8 +21,9 @@ verification, queued messages/imports, scheduled jobs) will silently not work.
 
 - PHP **8.3+** (see `composer.json`) with extensions: pdo_mysql, mbstring,
   xml, curl, zip, gd (image optimization), bcmath, intl.
-- Composer 2, Node 20+ (only needed to build assets if not built in CI),
-  MySQL 8 or MariaDB 10.6+, Nginx/Apache pointing the docroot at `public/`.
+- Composer 2, MySQL 8 or MariaDB 10.6+, Nginx/Apache pointing the docroot
+  at `public/`. (Node is **not** needed on the server — assets ship
+  pre-built in `public/build`; see step 2.)
 - A directory the web user **and** the queue-worker user can write:
   `storage/` and `bootstrap/cache/`.
 
@@ -35,11 +36,11 @@ cp .env.example .env
 php artisan key:generate
 ```
 
-Build assets (on the server, or in CI and ship `public/build`):
-
-```bash
-npm ci && npm run build
-```
+Frontend assets ship **pre-built**: `public/build` (incl. `manifest.json`
+and `fonts-manifest.json`) is committed to the repo because the production
+server has no Node.js. After changing frontend code locally, run
+`npm run build` and commit the updated `public/build` before pushing.
+On the server there is nothing to build — just deploy the commit.
 
 ## 3. Production `.env` (the important part)
 
