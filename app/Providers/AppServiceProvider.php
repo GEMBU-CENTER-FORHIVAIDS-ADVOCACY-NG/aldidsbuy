@@ -43,13 +43,10 @@ class AppServiceProvider extends ServiceProvider
             app()->isProduction(),
         );
 
+        // Production minimum is 6 characters (starter-kit default was 12 plus
+        // complexity/uncompromised checks — too strict for shop team accounts).
         Password::defaults(fn (): ?Password => app()->isProduction()
-            ? Password::min(12)
-                ->mixedCase()
-                ->letters()
-                ->numbers()
-                ->symbols()
-                ->uncompromised()
+            ? Password::min(6)
             : null,
         );
     }

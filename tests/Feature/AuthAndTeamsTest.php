@@ -10,6 +10,8 @@ use App\Models\User;
 use App\ShopContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rules\Password;
 use Tests\TestCase;
 
 class AuthAndTeamsTest extends TestCase
@@ -31,6 +33,22 @@ class AuthAndTeamsTest extends TestCase
         $this->assertSame(ShopRole::Owner, $user->currentShopRole());
         $this->assertSame('NGN', $team->currency_code);
         $this->assertTrue($team->tax_inclusive);
+    }
+
+    public function test_production_password_minimum_is_six_characters(): void
+    {
+        // Simulate the production environment the rule branches on.
+        $this->app->detectEnvironment(fn () => 'production');
+        $rule = Password::defaults();
+
+        $passes = fn ($password) => Validator::make(
+            ['password' => $password],
+            ['password' => [$rule]],
+        )->passes();
+
+        $this->assertTrue($passes('abc123'));
+        $this->assertTrue($passes('123456'));
+        $this->assertFalse($passes('abc12'));
     }
 
     public function test_user_can_log_in_and_out_via_fortify(): void
